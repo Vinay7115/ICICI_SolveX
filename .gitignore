@@ -1,0 +1,71 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+local_venv/
+env/
+.env
+*.env
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+.next/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets
+*.pem
+*.key
+*.p12
+secrets/
+
+# ML Models
+*.pkl
+*.joblib
+
+# Logs
+*.log
+logs/
+
+# Coverage
+.coverage
+htmlcov/
+.pytest_cache/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.backup
+
+# Custom project structure docs
+PROJECT_STRUCTURE.md
+
+test_paddle_parallel.py
+
+ocr_test
+D:\Claim Automation ICICI\ocr_test
+
+.pytest_cache
+D:\Claim Automation ICICI\.pytest_cache
+
+# Local migration backup folders; not runtime code.
+scratch/next_step_spill_backup_*/
