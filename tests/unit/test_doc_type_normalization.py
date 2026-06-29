@@ -24,6 +24,8 @@ def test_pascalcase_alias_canonicalized():
     assert claims.canonicalize_doc_type("DeathCertificate") == "DEATH_CERTIFICATE"
     assert claims.canonicalize_doc_type("AadhaarCard") == "AADHAAR_CARD"
     assert claims.canonicalize_doc_type("PANCard") == "PAN_CARD"
+    assert claims.canonicalize_doc_type("ElectronicPayoutModeApplication") == "PAYOUT_MANDATE_FORM"
+    assert claims.canonicalize_doc_type("PayoutMandateForm") == "PAYOUT_MANDATE_FORM"
 
 
 def test_spacing_and_case_tolerated():
@@ -33,6 +35,7 @@ def test_spacing_and_case_tolerated():
 
 def test_stage_classification():
     assert claims.is_stage1_internal_doc_type("AADHAAR_CARD") is True
+    assert claims.is_stage1_internal_doc_type("PAYOUT_MANDATE_FORM") is True
     assert claims.is_stage1_internal_doc_type("FIR") is False
     assert claims.is_stage2_internal_doc_type("FIR") is True
     assert claims.is_stage2_internal_doc_type("AADHAAR_CARD") is False

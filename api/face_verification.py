@@ -35,6 +35,7 @@ STAGE1_DOC_TYPES = {
     "VOTER_ID",
     "PAN_CARD",
     "BANK_PROOF",
+    "PAYOUT_MANDATE_FORM",
 }
 FACE_TERMINAL_STATUSES = {"completed", "skipped", "dependency_missing", "error", "disabled"}
 

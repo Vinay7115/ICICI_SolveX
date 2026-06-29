@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "fields": {
     "claimant.name": { "label": "Claimant Name", "kind": "name" },
     "claimant.father_name": { "label": "Claimant Father Name", "kind": "name" },
@@ -190,6 +190,17 @@
       "claimant.pincode": ["Address.Pincode"]
     },
     "bank_proof": {
+      "bank.account_holder_name": ["Bank.AccountHolderName"],
+      "bank.account_number": ["Bank.AccountNumber"],
+      "bank.bank_name": ["Bank.BankName"],
+      "bank.branch_name": ["Bank.BranchName"],
+      "bank.ifsc_code": ["Bank.IFSCCode"],
+      "bank.micr_code": ["Bank.MICRCode"],
+      "bank.account_type": ["Bank.AccountType"]
+    },
+    "payout_mandate_form": {
+      "claimant.mobile_number": ["Proposer.MobileNumber"],
+      "claimant.email_id": ["Proposer.EmailId"],
       "bank.account_holder_name": ["Bank.AccountHolderName"],
       "bank.account_number": ["Bank.AccountNumber"],
       "bank.bank_name": ["Bank.BankName"],

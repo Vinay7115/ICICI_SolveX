@@ -55,6 +55,7 @@ DOC_TYPE_MAPPING = {
     "VOTER_ID": "VoterID",
     "PAN_CARD": "PANCard",
     "BANK_PROOF": "BankProof",
+    "PAYOUT_MANDATE_FORM": "ElectronicPayoutModeApplication",
     
     # Step 2 Natural / Medical Docs
     "MEDICO_LEGAL_CERT": "MedicoLegalCauseOfDeathCertificate",
@@ -84,6 +85,8 @@ DOC_TYPE_CANONICAL_ALIASES: Dict[str, str] = {
     "VOTERID": "VOTER_ID",
     "PANCARD": "PAN_CARD",
     "BANKPROOF": "BANK_PROOF",
+    "PAYOUTMANDATEFORM": "PAYOUT_MANDATE_FORM",
+    "ELECTRONICPAYOUTMODEAPPLICATION": "PAYOUT_MANDATE_FORM",
     "MEDICOLEGALCERT": "MEDICO_LEGAL_CERT",
     "HOSPITALIZATIONRECORDS": "HOSPITALIZATION_RECORDS",
     "TREATINGDOCTORCERT": "TREATING_DOCTOR_CERT",
@@ -107,6 +110,7 @@ STAGE1_INTERNAL_DOC_TYPES = {
     "VOTER_ID",
     "PAN_CARD",
     "BANK_PROOF",
+    "PAYOUT_MANDATE_FORM",
     "IDENTITY_PROOF",
     "ADDRESS_PROOF",
 }
@@ -2506,6 +2510,7 @@ CLAIMANT_DOC_TYPES_FOR_COMPARE = {
     "voter_id",
     "pan_card",
     "bank_proof",
+    "payout_mandate_form",
     "identity_proof",
     "address_proof",
 }

@@ -2233,5 +2233,214 @@
     "AdditionalRemarks": [],
     "LowConfidenceFields": [],
     "UnmappedFields": []
+  },
+  "ElectronicPayoutModeApplication": {
+    "document_id": "",
+    "document_type": "ElectronicPayoutModeApplication",
+    "file_name": "",
+    "uploaded_by": "",
+    "uploaded_at": "",
+    "ocr_confidence": 0,
+    "trust_score": 0,
+    "document_language": "",
+    "pages": 0,
+    "is_handwritten": false,
+    "is_blurry": false,
+    "is_tampered": false,
+    "verification_status": "",
+    "validation_flags": [],
+    "Proposer": {
+      "Salutation": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "FirstName": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "Surname": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "PolicyNumber": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "Date": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "STDResidence": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "STDOffice": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "OfficeExtension": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "ISDCode": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "MobileNumber": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "EmailId": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      }
+    },
+    "Payout": {
+      "SelectedPayoutOption": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      }
+    },
+    "Bank": {
+      "AccountHolderName": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "BankName": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "BranchName": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "AccountNumber": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "AccountType": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "MICRCode": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "IFSCCode": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      }
+    },
+    "OfficeUse": {
+      "IsERRequest": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "RequestSubmittedBy": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "SpaarcCallId": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "ScanningCabinet": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "Date": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "ReceivedBy": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "Remarks": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      }
+    },
+    "AcknowledgmentSlip": {
+      "SelectedPayoutOption": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "PolicyNumber": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "Date": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      },
+      "ReceivedBy": {
+        "value": null,
+        "ocr_confidence": null,
+        "extraction_confidence": null,
+        "source_text": null
+      }
+    },
+    "AdditionalRemarks": [],
+    "LowConfidenceFields": [],
+    "UnmappedFields": []
   }
 }

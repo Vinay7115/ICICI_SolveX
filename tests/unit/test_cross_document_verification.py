@@ -56,6 +56,37 @@ def test_pan_mismatch_detected(make_batch):
     assert cdv["mismatched_fields_count"] >= 1
 
 
+def test_payout_mandate_bank_and_contact_match(make_batch):
+    docs = [
+        {"doc_type": "CLAIMANT_STATEMENT_FORM",
+         "extracted_data": {"document_type": "ClaimantStatementForm",
+                            "Claimant": {"MobileNumber": field("9876543210"), "EmailId": field("vinod@example.com")},
+                            "Bank": {"AccountHolderName": field("Vinod Sain"),
+                                     "AccountNumber": field("123456789012"),
+                                     "BankName": field("ABC Bank"),
+                                     "BranchName": field("Jaipur"),
+                                     "IFSCCode": field("ABCD0001234"),
+                                     "MICRCode": field("302002001"),
+                                     "AccountType": field("Savings")}}},
+        {"doc_type": "PAYOUT_MANDATE_FORM",
+         "extracted_data": {"document_type": "ElectronicPayoutModeApplication",
+                            "Proposer": {"MobileNumber": field("9876543210"), "EmailId": field("vinod@example.com")},
+                            "Bank": {"AccountHolderName": field("Vinod Sain"),
+                                     "AccountNumber": field("123456789012"),
+                                     "BankName": field("ABC Bank"),
+                                     "BranchName": field("Jaipur"),
+                                     "IFSCCode": field("ABCD0001234"),
+                                     "MICRCode": field("302002001"),
+                                     "AccountType": field("Savings")}}},
+    ]
+    _, by_id = _recompute(make_batch, docs)
+    assert by_id["claimant.mobile_number"]["status"] == "match"
+    assert by_id["claimant.email_id"]["status"] == "match"
+    assert by_id["bank.account_holder_name"]["status"] == "match"
+    assert by_id["bank.account_number"]["status"] == "match"
+    assert by_id["bank.ifsc_code"]["status"] == "match"
+
+
 def test_single_document_field_is_insufficient_not_mismatch(make_batch):
     """A field present in only ONE document cannot be a mismatch (missing ≠ mismatch)."""
     docs = [

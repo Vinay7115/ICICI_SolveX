@@ -36,14 +36,6 @@ export function BrandHeader({ stepLabel }: { stepLabel?: string }) {
               {stepLabel}
             </span>
           )}
-          <a
-            href="/docs"
-            target="_blank"
-            rel="noreferrer"
-            className="hidden rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold text-muted-foreground transition-colors hover:text-brand md:inline-block"
-          >
-            API
-          </a>
           <ThemeToggle />
         </div>
       </div>

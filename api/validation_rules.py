@@ -1,136 +1,136 @@
 # api/validation_rules.py
 
 REQUIRED_FIELDS = {
-    # "CLAIMANT_STATEMENT_FORM": {
-    #     "critical": [
-    #         "Claimant.Name",
-    #         "Claimant.DateOfBirth",
-    #         "Claimant.MobileNumber",
-    #         "Claimant.PAN",
-    #         "LifeAssured.DateOfDeath",
-    #         "LifeAssured.CauseOfDeath",
-    #         "LifeAssured.PlaceOfDeath",
-    #     ],
-    #     "important": [
-    #         "Claimant.Gender",
-    #         "Claimant.HouseOrFlatNumber",
-    #         "Claimant.Street",
-    #         "Claimant.VillageTownCity",
-    #         "Claimant.State",
-    #         "Claimant.Pincode",
-    #         "Claimant.EmailId",
-    #         "Claimant.AlternateMobileNumber",
-    #         "Claimant.IsPoliticallyExposedPerson",
-    #         "LifeAssured.IntimationDate",
-    #         "LifeAssured.PlaceOfIntimationOfDeath",
-    #         "Witness.Name",
-    #         "Witness.Relationship",
-    #         "Witness.MobileNumber"
-    #     ],
-    #     "optional": [
-    #         "Claimant.Occupation",
-    #         "Hospital.MobileNumber",
-    #         "Hospital.AlternateMobileNumber",
-    #         "Hospital.EmailId",
-    #         "TreatingDoctor.EmailId",
-    #         "TreatingDoctor.LandlineNumber"
-    #     ],
-    #     "bank_critical": [
-    #         "Bank.AccountNumber",
-    #         "Bank.AccountHolderName",
-    #         "Bank.BankName",
-    #         "Bank.IFSCCode",
-    #         "Bank.AccountType"
-    #     ]
-    # },
-    # "DEATH_CERTIFICATE": {
-    #     "critical": [
-    #         "Deceased.DateOfDeath",
-    #         "Deceased.CauseOfDeath",
-    #         "Deceased.Name",
-    #         "Registration.RegistrationNumber",
-    #         "Registration.DateOfIssue"
-    #     ],
-    #     "important": [
-    #         "Deceased.DateOfCremation",
-    #         "DeathLocation.PlaceOfDeath",
-    #         "IssuingAuthority.AuthorityName",
-    #         "IssuingAuthority.IssuingOfficerPositionName",
-    #         "IssuingAuthority.District",
-    #         "IssuingAuthority.State"
-    #     ]
-    # },
-    # "AADHAAR_CARD": {
-    #     "critical": [
-    #         "Identifiers.AadhaarNumber",
-    #         "Person.FullName"
-    #     ],
-    #     "important": [
-    #         "Person.DateOfBirth",
-    #         "Person.Gender",
-    #         "Address.FullAddress",
-    #         "Address.Pincode",
-    #         "Address.State"
-    #     ],
-    #     "front_only_indicators": [
-    #         "Address.FullAddress",
-    #         "Address.Pincode",
-    #         "Address.District",
-    #         "Address.State"
-    #     ]
-    # },
-    # "DRIVING_LICENCE": {
-    #     "critical": [
-    #         "Identifiers.DrivingLicenceNumber",
-    #         "Person.FullName",
-    #         "Person.DateOfBirth",
-    #         "Licence.ValidTo"
-    #     ],
-    #     "important": [
-    #         "Family.FatherName",
-    #         "Address.PermanentAddress",
-    #         "Licence.IssuingRTO",
-    #         "Licence.IssueDate"
-    #     ]
-    # },
-    # "PASSPORT": {
-    #     "critical": [
-    #         "Passport.PassportNumber",
-    #         "Person.FullName",
-    #         "Person.DateOfBirth",
-    #         "Passport.DateOfExpiry",
-    #         "Person.Nationality"
-    #     ],
-    #     "important": [
-    #         "TravelDocument.MRZLine1",
-    #         "TravelDocument.MRZLine2",
-    #         "Person.PlaceOfBirth",
-    #         "Passport.DateOfIssue",
-    #         "Passport.FileNumber"
-    #     ]
-    # },
-    # "VOTER_ID": {
-    #     "critical": [
-    #         "Identifiers.EPICNumber",
-    #         "Person.FullName"
-    #     ],
-    #     "important": [
-    #         "Person.DateOfBirth",
-    #         "Family.FatherName",
-    #         "Address.FullAddress",
-    #         "Address.State"
-    #     ]
-    # },
-    # "PAN_CARD": {
-    #     "critical": [
-    #         "Identifiers.PANNumber",
-    #         "Person.FullName"
-    #     ],
-    #     "important": [
-    #         "Person.DateOfBirth",
-    #         "Family.FatherName"
-    #     ]
-    # }
+    "CLAIMANT_STATEMENT_FORM": {
+        "critical": [
+            "Claimant.Name",
+            "Claimant.DateOfBirth",
+            "Claimant.MobileNumber",
+            "Claimant.PAN",
+            "LifeAssured.DateOfDeath",
+            "LifeAssured.CauseOfDeath",
+            "LifeAssured.PlaceOfDeath",
+        ],
+        "important": [
+            "Claimant.Gender",
+            "Claimant.HouseOrFlatNumber",
+            "Claimant.Street",
+            "Claimant.VillageTownCity",
+            "Claimant.State",
+            "Claimant.Pincode",
+            "Claimant.EmailId",
+            "Claimant.AlternateMobileNumber",
+            "Claimant.IsPoliticallyExposedPerson",
+            "LifeAssured.IntimationDate",
+            "LifeAssured.PlaceOfIntimationOfDeath",
+            "Witness.Name",
+            "Witness.Relationship",
+            "Witness.MobileNumber"
+        ],
+        "optional": [
+            "Claimant.Occupation",
+            "Hospital.MobileNumber",
+            "Hospital.AlternateMobileNumber",
+            "Hospital.EmailId",
+            "TreatingDoctor.EmailId",
+            "TreatingDoctor.LandlineNumber"
+        ],
+        "bank_critical": [
+            "Bank.AccountNumber",
+            "Bank.AccountHolderName",
+            "Bank.BankName",
+            "Bank.IFSCCode",
+            "Bank.AccountType"
+        ]
+    },
+    "DEATH_CERTIFICATE": {
+        "critical": [
+            "Deceased.DateOfDeath",
+            "Deceased.CauseOfDeath",
+            "Deceased.Name",
+            "Registration.RegistrationNumber",
+            "Registration.DateOfIssue"
+        ],
+        "important": [
+            "Deceased.DateOfCremation",
+            "DeathLocation.PlaceOfDeath",
+            "IssuingAuthority.AuthorityName",
+            "IssuingAuthority.IssuingOfficerPositionName",
+            "IssuingAuthority.District",
+            "IssuingAuthority.State"
+        ]
+    },
+    "AADHAAR_CARD": {
+        "critical": [
+            "Identifiers.AadhaarNumber",
+            "Person.FullName"
+        ],
+        "important": [
+            "Person.DateOfBirth",
+            "Person.Gender",
+            "Address.FullAddress",
+            "Address.Pincode",
+            "Address.State"
+        ],
+        "front_only_indicators": [
+            "Address.FullAddress",
+            "Address.Pincode",
+            "Address.District",
+            "Address.State"
+        ]
+    },
+    "DRIVING_LICENCE": {
+        "critical": [
+            "Identifiers.DrivingLicenceNumber",
+            "Person.FullName",
+            "Person.DateOfBirth",
+            "Licence.ValidTo"
+        ],
+        "important": [
+            "Family.FatherName",
+            "Address.PermanentAddress",
+            "Licence.IssuingRTO",
+            "Licence.IssueDate"
+        ]
+    },
+    "PASSPORT": {
+        "critical": [
+            "Passport.PassportNumber",
+            "Person.FullName",
+            "Person.DateOfBirth",
+            "Passport.DateOfExpiry",
+            "Person.Nationality"
+        ],
+        "important": [
+            "TravelDocument.MRZLine1",
+            "TravelDocument.MRZLine2",
+            "Person.PlaceOfBirth",
+            "Passport.DateOfIssue",
+            "Passport.FileNumber"
+        ]
+    },
+    "VOTER_ID": {
+        "critical": [
+            "Identifiers.EPICNumber",
+            "Person.FullName"
+        ],
+        "important": [
+            "Person.DateOfBirth",
+            "Family.FatherName",
+            "Address.FullAddress",
+            "Address.State"
+        ]
+    },
+    "PAN_CARD": {
+        "critical": [
+            "Identifiers.PANNumber",
+            "Person.FullName"
+        ],
+        "important": [
+            "Person.DateOfBirth",
+            "Family.FatherName"
+        ]
+    }
 }
 
 def get_nested_value(data, path):

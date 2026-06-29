@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, X, ArrowRight, ArrowLeft, Sparkles, ScanLine, ShieldCheck, FileText } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { DocumentCard, FileState } from './components/DocumentCard';
 import { BrandHeader } from './components/Brand';
 import { PipelineRail } from './components/PipelineRail';
@@ -9,7 +9,7 @@ import { AnalysisVerdict, FacePanel, ReportButton } from './components/Verdict';
 import { Card, cn } from './components/ui';
 import { Batch } from './lib/pipeline';
 
-type DocType = 'CLAIMANT_RECENT_PHOTOGRAPH' | 'CLAIMANT_STATEMENT_FORM' | 'DEATH_CERTIFICATE' | 'IDENTITY_PROOF' | 'ADDRESS_PROOF' | 'PAN_CARD' | 'BANK_PROOF';
+type DocType = 'CLAIMANT_RECENT_PHOTOGRAPH' | 'CLAIMANT_STATEMENT_FORM' | 'DEATH_CERTIFICATE' | 'IDENTITY_PROOF' | 'ADDRESS_PROOF' | 'PAN_CARD' | 'BANK_PROOF' | 'PAYOUT_MANDATE_FORM';
 
 // Documents submitted at the time of claim (PDF · PNG · JPEG · TIFF).
 const STEP1_DOC_CONFIG: Record<DocType, { title: string; desc: string }> = {
@@ -20,6 +20,7 @@ const STEP1_DOC_CONFIG: Record<DocType, { title: string; desc: string }> = {
   ADDRESS_PROOF: { title: 'Address Proof (KYC)', desc: 'Aadhaar / Passport / Driving Licence / Voter ID — auto-detected.' },
   PAN_CARD: { title: 'PAN Card / Form 60', desc: 'Permanent Account Number card or Form 60.' },
   BANK_PROOF: { title: 'Cancelled Cheque / Bank Proof', desc: 'Cancelled cheque, passbook, or bank statement of the claimant.' },
+  PAYOUT_MANDATE_FORM: { title: 'Payout Mandate Form', desc: 'Payout mandate form with claimant bank account details.' },
 };
 
 // Natural / medical death — supporting documents.
@@ -44,6 +45,12 @@ const UNNATURAL_DOC_CONFIG: Record<string, { title: string; desc: string }> = {
   HOSPITALIZATION_RECORDS: { title: 'Medical / Hospitalization Records', desc: 'If any treatment was provided before death.' },
 };
 
+const ALL_DOC_CONFIG: Record<string, { title: string; desc: string }> = {
+  ...STEP1_DOC_CONFIG,
+  ...NATURAL_DOC_CONFIG,
+  ...UNNATURAL_DOC_CONFIG,
+};
+
 const createInitialState = (config: Record<string, any>) => {
   const state: Record<string, FileState> = {};
   Object.keys(config).forEach(k => { state[k] = { file: null, status: 'idle' }; });
@@ -56,16 +63,12 @@ const isFaceVerificationTerminal = (face: any) => {
 };
 
 export default function App() {
-  const [currentStep, setCurrentStep] = useState<1 | 2>(1);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [deathCategory, setDeathCategory] = useState<'NATURAL_OR_MEDICAL' | 'UNNATURAL' | null>(null);
-  const [showCategoryModal, setShowCategoryModal] = useState(false);
-  const [modalDetectionType, setModalDetectionType] = useState<'AUTO' | 'MANUAL'>('MANUAL');
   const [analysisResult, setAnalysisResult] = useState<any>(null);
   const [batch, setBatch] = useState<Batch | null>(null);
 
-  const [files, setFiles] = useState<Record<string, FileState>>(createInitialState(STEP1_DOC_CONFIG));
-  const [step2Files, setStep2Files] = useState<Record<string, FileState>>({});
+  const [files, setFiles] = useState<Record<string, FileState>>(createInitialState(ALL_DOC_CONFIG));
 
   // Dev-only hook: lets a sample/completed batch be injected for visual review
   // and instant demos (e.g. window.__claimosDemo(batch)). Stripped from prod.
@@ -75,9 +78,13 @@ export default function App() {
     }
   }, []);
 
-  const activeFiles = currentStep === 1 ? files : step2Files;
-  const setActiveFiles = currentStep === 1 ? setFiles : setStep2Files;
-  const activeConfig = currentStep === 1 ? STEP1_DOC_CONFIG : (deathCategory === 'NATURAL_OR_MEDICAL' ? NATURAL_DOC_CONFIG : UNNATURAL_DOC_CONFIG);
+  const activeFiles = files;
+  const setActiveFiles = setFiles;
+  const mandatoryEntries = Object.entries(STEP1_DOC_CONFIG);
+  const naturalEntries = Object.entries(NATURAL_DOC_CONFIG);
+  const unnaturalEntries = Object.entries(UNNATURAL_DOC_CONFIG).filter(
+    ([docKey]) => !Object.prototype.hasOwnProperty.call(NATURAL_DOC_CONFIG, docKey),
+  );
 
   const isProceedReady = Object.values(activeFiles).some(f => f.file !== null);
   const hasResults = Object.values(activeFiles).some(f => f.result !== null && !f.result?.face_only);
@@ -174,22 +181,13 @@ export default function App() {
     }
     setIsProcessing(false);
 
-    if (currentStep === 1) {
-      let detectedCategory: any = null;
-      results.forEach(res => { if (res?.data?.extracted_data?.DeathCategory?.value) detectedCategory = res.data.extracted_data.DeathCategory.value; });
-      if (detectedCategory === 'NATURAL_OR_MEDICAL' || detectedCategory === 'UNNATURAL') {
-        setDeathCategory(detectedCategory); setModalDetectionType('AUTO');
-      } else { setDeathCategory('NATURAL_OR_MEDICAL'); setModalDetectionType('MANUAL'); }
-      setShowCategoryModal(true);
+    let detectedCategory: any = null;
+    results.forEach(res => { if (res?.data?.extracted_data?.DeathCategory?.value) detectedCategory = res.data.extracted_data.DeathCategory.value; });
+    if (detectedCategory === 'NATURAL_OR_MEDICAL' || detectedCategory === 'UNNATURAL') {
+      setDeathCategory(detectedCategory);
+    } else {
+      setDeathCategory(null);
     }
-  };
-
-  const proceedToStep2 = () => {
-    setShowCategoryModal(false);
-    setCurrentStep(2);
-    setBatch(null);
-    setStep2Files(createInitialState(deathCategory === 'NATURAL_OR_MEDICAL' ? NATURAL_DOC_CONFIG : UNNATURAL_DOC_CONFIG));
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const analysisDone = analysisResult && (analysisResult.status === 'completed' || analysisResult.status === 'error');
@@ -197,66 +195,94 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
-      <BrandHeader stepLabel={`Intake · Step ${currentStep}`} />
+      <BrandHeader />
 
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-7 px-4 py-7 md:px-8">
         {/* Hero */}
         <section className="ambient-grid relative overflow-hidden rounded-2xl border border-border bg-card p-6 md:p-8">
           <div className="relative z-10 max-w-3xl">
-            <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-brand/25 bg-brand/10 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-brand">
-              <Sparkles className="h-3.5 w-3.5" /> Autonomous Death-Claim Assessment
-            </div>
             <h1 className="font-display text-3xl font-extrabold leading-tight tracking-tight md:text-4xl">
-              {currentStep === 1 ? 'Mandatory Document Intake' : 'Supporting Contextual Documents'}
+              Mandatory + Supporting Document Intake
             </h1>
             <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted-foreground md:text-[15px]">
-              {currentStep === 1
-                ? 'Upload the claimant documents once. CLAIMOS runs OCR, structured extraction, cross-document verification, face matching, a 7-agent fraud engine and policy reasoning — then issues an explainable decision and report.'
-                : `Based on the identified ${deathCategory === 'UNNATURAL' ? 'unnatural' : 'natural / medical'} cause of death, upload the supporting documents below. Multiple pages can be combined into one PDF.`}
+              Upload all relevant claim documents once. CLAIMOS runs OCR, structured extraction, cross-document verification, face matching, a 7-agent fraud engine and policy reasoning — then issues an explainable decision and report.
             </p>
-            <div className="mt-5 flex flex-wrap gap-2.5 text-xs">
-              {[['OCR + Extraction', <ScanLine className="h-3.5 w-3.5" key="a" />], ['Cross-Doc Verification', <ShieldCheck className="h-3.5 w-3.5" key="b" />], ['Fraud + Policy AI', <Sparkles className="h-3.5 w-3.5" key="c" />], ['Explainable PDF', <FileText className="h-3.5 w-3.5" key="d" />]].map(([t, icon], i) => (
-                <span key={i} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background/60 px-2.5 py-1.5 font-semibold text-muted-foreground">
-                  {icon as any} {t as string}
-                </span>
-              ))}
-            </div>
+            {deathCategory && (
+              <div className="mt-3 text-xs font-semibold text-muted-foreground">
+                Identified death type: {deathCategory === 'UNNATURAL' ? 'Unnatural' : 'Natural / Medical'}
+              </div>
+            )}
           </div>
         </section>
 
         {/* Upload grid */}
         <section className="flex flex-col gap-5">
-          <div className="flex flex-col gap-1.5 sm:flex-row sm:items-end sm:justify-between">
-            <div>
-              <h2 className="font-display text-lg font-extrabold tracking-tight">
-                {currentStep === 1
-                  ? 'Documents submitted at the time of claim'
-                  : deathCategory === 'UNNATURAL'
-                    ? 'Unnatural death — accident / murder / suicide'
-                    : 'Natural / medical death — supporting documents'}
-              </h2>
-              <p className="text-xs text-muted-foreground">
-                {currentStep === 1
-                  ? 'Claim form, death certificate, KYC, cancelled cheque, photo ID and more. Upload at least one to begin.'
-                  : 'FIR copy and postmortem documents are mandatory for unnatural death.'}
-              </p>
-            </div>
-            <span className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">
-              Accepted: PDF · PNG · JPEG · TIFF
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {Object.entries(activeConfig).map(([docKey, config]) => (
-              <DocumentCard
-                key={docKey}
-                docKey={docKey}
-                title={config.title}
-                desc={config.desc}
-                fileState={activeFiles[docKey]}
-                onFileChange={handleFileChange}
-                onRemoveFile={removeFile}
-              />
-            ))}
+          <div className="space-y-5">
+            <section className="space-y-3">
+              <div>
+                <h3 className="font-display text-base font-extrabold tracking-tight">Mandatory Documents</h3>
+                <p className="text-xs text-muted-foreground">
+                  Core claim documents needed in most cases, such as claim form, death certificate, KYC and bank proof.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {mandatoryEntries.map(([docKey, config]) => (
+                  <DocumentCard
+                    key={docKey}
+                    docKey={docKey}
+                    title={config.title}
+                    desc={config.desc}
+                    fileState={activeFiles[docKey]}
+                    onFileChange={handleFileChange}
+                    onRemoveFile={removeFile}
+                  />
+                ))}
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div>
+                <h3 className="font-display text-base font-extrabold tracking-tight">Natural / Medical Death Documents</h3>
+                <p className="text-xs text-muted-foreground">
+                  Use this section for death due to illness or medical conditions, with hospital and treating-doctor records.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {naturalEntries.map(([docKey, config]) => (
+                  <DocumentCard
+                    key={docKey}
+                    docKey={docKey}
+                    title={config.title}
+                    desc={config.desc}
+                    fileState={activeFiles[docKey]}
+                    onFileChange={handleFileChange}
+                    onRemoveFile={removeFile}
+                  />
+                ))}
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div>
+                <h3 className="font-display text-base font-extrabold tracking-tight">Unnatural Death Documents</h3>
+                <p className="text-xs text-muted-foreground">
+                  Use this section for accident, suicide, homicide or other police-investigation cases (for example FIR and postmortem).
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {unnaturalEntries.map(([docKey, config]) => (
+                  <DocumentCard
+                    key={docKey}
+                    docKey={docKey}
+                    title={config.title}
+                    desc={config.desc}
+                    fileState={activeFiles[docKey]}
+                    onFileChange={handleFileChange}
+                    onRemoveFile={removeFile}
+                  />
+                ))}
+              </div>
+            </section>
           </div>
 
           {/* Controls */}
@@ -265,16 +291,6 @@ export default function App() {
               {isProceedReady ? 'Ready to process. At least one document selected.' : 'Select at least one document to begin.'}
             </div>
             <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
-              {currentStep === 2 && (
-                <button onClick={() => { setCurrentStep(1); setBatch(null); }} className="inline-flex items-center justify-center gap-2 rounded-xl border border-border px-5 py-2.5 text-sm font-bold text-muted-foreground transition-colors hover:text-foreground">
-                  <ArrowLeft className="h-4 w-4" /> Back to Step 1
-                </button>
-              )}
-              {currentStep === 1 && hasResults && !isProcessing && (
-                <button onClick={() => setShowCategoryModal(true)} className="inline-flex items-center justify-center gap-2 rounded-xl border border-warning/30 bg-warning/10 px-5 py-2.5 text-sm font-bold text-warning transition-colors hover:bg-warning/20">
-                  Review Cause of Death <ArrowRight className="h-4 w-4" />
-                </button>
-              )}
               <button
                 onClick={triggerParallelOCR}
                 disabled={!isProceedReady || isProcessing}
@@ -309,41 +325,6 @@ export default function App() {
       <footer className="border-t border-border py-6 text-center text-xs text-muted-foreground">
         CLAIMOS AI · ICICI Prudential Life · Built for autonomous, explainable death-claim assessment
       </footer>
-
-      {/* Cause-of-death modal */}
-      {showCategoryModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <Card className="w-full max-w-md animate-scale-in p-6">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-5 w-5 text-warning" />
-                <h3 className="font-display text-lg font-extrabold">Confirm Cause of Death</h3>
-              </div>
-              <button onClick={() => setShowCategoryModal(false)} className="text-muted-foreground hover:text-foreground"><X className="h-5 w-5" /></button>
-            </div>
-            <p className="mt-2 text-xs text-muted-foreground">
-              {modalDetectionType === 'AUTO'
-                ? 'Auto-detected from the death certificate. Confirm or override to load the correct supporting documents.'
-                : 'Could not auto-detect — please select the cause of death to load the correct supporting documents.'}
-            </p>
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              {(['NATURAL_OR_MEDICAL', 'UNNATURAL'] as const).map(cat => (
-                <button
-                  key={cat}
-                  onClick={() => setDeathCategory(cat)}
-                  className={cn('rounded-xl border p-4 text-left transition-all', deathCategory === cat ? 'border-brand bg-brand/10 shadow-glow' : 'border-border hover:border-brand/40')}
-                >
-                  <div className="text-sm font-bold">{cat === 'NATURAL_OR_MEDICAL' ? 'Natural / Medical' : 'Unnatural'}</div>
-                  <div className="mt-1 text-[11px] text-muted-foreground">{cat === 'NATURAL_OR_MEDICAL' ? 'Illness, disease, medical condition' : 'Accident, suicide, homicide'}</div>
-                </button>
-              ))}
-            </div>
-            <button onClick={proceedToStep2} className="btn-brand mt-5 w-full rounded-xl py-2.5 text-sm">
-              Continue to Supporting Documents
-            </button>
-          </Card>
-        </div>
-      )}
     </div>
   );
 }
