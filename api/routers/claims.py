@@ -4,6 +4,7 @@ os.environ['FLAGS_use_mkldnn'] = '0'
 os.environ['OMP_NUM_THREADS'] = '1'
 
 import io
+import base64
 from typing import List, Dict, Any, Tuple, Optional
 from fastapi import APIRouter, File, UploadFile, HTTPException, Form, Request
 from fastapi.responses import JSONResponse
@@ -333,6 +334,408 @@ def _should_use_group_strategy(doc_type: str, pages_result: List[Dict[str, Any]]
     return len(pages_result or []) >= min_pages
 
 
+CHECKBOX_SECTION_DOC_TYPES = {
+    "CLAIMANT_STATEMENT_FORM",
+    "PAYOUT_MANDATE_FORM",
+    "PAN_CARD",
+    "TREATING_DOCTOR_CERT",
+    "EMPLOYER_CERT",
+    "POSTMORTEM_REPORT",
+}
+
+CHECKBOX_SECTION_IMAGE_KEY = "__page_image_data_url"
+
+CHECKBOX_SECTION_SCHEMA_PATHS: Dict[str, List[Dict[str, Any]]] = {
+    "CLAIMANT_STATEMENT_FORM": [
+        {
+            "section_name": "claimant",
+            "include_paths": ["Claimant", "Witness", "LifeAssured"],
+            "checkbox_section": False,
+        },
+        {
+            "section_name": "medical",
+            "include_paths": [
+                "Medical",
+                "Lifestyle",
+                "Hospital",
+                "TreatingDoctor",
+                "FamilyDoctor",
+                "LastAttendingDoctor",
+                "Police",
+            ],
+            "checkbox_section": False,
+        },
+        {
+            "section_name": "bank",
+            "include_paths": ["Bank"],
+            "checkbox_section": False,
+        },
+        {
+            "section_name": "payout",
+            "include_paths": ["Payout"],
+            "checkbox_section": True,
+            "page_hints": [1],
+            "keywords": ["payout", "option", "direct credit", "neft", "ecs", "account type"],
+        },
+        {
+            "section_name": "insurance",
+            "include_paths": ["Insurance"],
+            "checkbox_section": False,
+        },
+        {
+            "section_name": "declarant",
+            "include_paths": ["Declarant", "AdditionalRemarks"],
+            "checkbox_section": False,
+        },
+    ],
+    "PAYOUT_MANDATE_FORM": [
+        {
+            "section_name": "proposer",
+            "include_paths": ["Proposer"],
+            "checkbox_section": False,
+        },
+        {
+            "section_name": "bank",
+            "include_paths": ["Bank"],
+            "checkbox_section": True,
+            "page_hints": [1],
+            "keywords": ["bank", "account type", "savings", "current", "ifsc", "cancelled cheque"],
+        },
+        {
+            "section_name": "payout",
+            "include_paths": ["Payout"],
+            "checkbox_section": True,
+            "page_hints": [1],
+            "keywords": ["payout", "direct credit", "neft", "ecs", "mode", "mandate"],
+        },
+        {
+            "section_name": "office_use",
+            "include_paths": ["OfficeUse", "AcknowledgmentSlip", "AdditionalRemarks"],
+            "checkbox_section": False,
+        },
+    ],
+    "PAN_CARD": [
+        {
+            "section_name": "person",
+            "include_paths": ["Person"],
+            "checkbox_section": False,
+        },
+        {
+            "section_name": "identifiers",
+            "include_paths": ["Identifiers"],
+            "checkbox_section": True,
+            "page_hints": [1],
+            "keywords": ["pan", "form 60", "income tax", "father", "dob"],
+        },
+        {
+            "section_name": "family_and_issuer",
+            "include_paths": ["Family", "IssuingAuthority", "CertificateMetadata", "AdditionalRemarks"],
+            "checkbox_section": False,
+        },
+    ],
+    "TREATING_DOCTOR_CERT": [
+        {
+            "section_name": "patient",
+            "include_paths": ["extracted_entities.Patient"],
+            "checkbox_section": False,
+        },
+        {
+            "section_name": "medical_record",
+            "include_paths": ["extracted_entities.RecordSubtype", "extracted_entities.Record"],
+            "checkbox_section": True,
+            "page_hints": [1],
+            "keywords": ["diagnosis", "treatment", "history", "yes", "no", "doctor"],
+        },
+        {
+            "section_name": "death_assessment",
+            "include_paths": ["extracted_entities.DeathCategory"],
+            "checkbox_section": False,
+        },
+    ],
+    "EMPLOYER_CERT": [
+        {
+            "section_name": "employee_identity",
+            "include_paths": [
+                "extracted_entities.PolicyNumber",
+                "extracted_entities.CertificateDate",
+                "extracted_entities.LifeAssured",
+                "extracted_entities.Employer",
+            ],
+            "checkbox_section": False,
+        },
+        {
+            "section_name": "employment_checks",
+            "include_paths": [
+                "extracted_entities.SickLeaveHistory",
+                "extracted_entities.MedicalBenefitsClaimed",
+                "extracted_entities.PreEmploymentMedicalCheckup",
+                "extracted_entities.PeriodicHealthCheckupLast5Years",
+                "extracted_entities.GroupInsurancePolicies",
+            ],
+            "checkbox_section": True,
+            "page_hints": [1],
+            "keywords": ["yes", "no", "sick leave", "medical checkup", "group insurance"],
+        },
+        {
+            "section_name": "signatory",
+            "include_paths": ["extracted_entities.AuthorizedSignatory"],
+            "checkbox_section": False,
+        },
+    ],
+    "POSTMORTEM_REPORT": [
+        {
+            "section_name": "case_meta",
+            "include_paths": [
+                "extracted_entities.PMRNumber",
+                "extracted_entities.DateOfPostmortem",
+                "extracted_entities.TimeOfPostmortem",
+                "extracted_entities.DateOfReport",
+                "extracted_entities.FIRNumber",
+                "extracted_entities.InquestReportNumber",
+                "extracted_entities.RequisitionBy",
+            ],
+            "checkbox_section": False,
+        },
+        {
+            "section_name": "findings",
+            "include_paths": [
+                "extracted_entities.Deceased",
+                "extracted_entities.ExternalExamination",
+                "extracted_entities.InternalExamination",
+                "extracted_entities.VisceraSamples",
+            ],
+            "checkbox_section": False,
+        },
+        {
+            "section_name": "cause_and_category",
+            "include_paths": ["extracted_entities.CauseOfDeath", "extracted_entities.DeathCategory"],
+            "checkbox_section": True,
+            "page_hints": [1, 2],
+            "keywords": ["cause of death", "manner", "unnatural", "natural", "postmortem opinion"],
+        },
+        {
+            "section_name": "doctor_and_hospital",
+            "include_paths": ["extracted_entities.ConductingDoctor", "extracted_entities.Hospital"],
+            "checkbox_section": False,
+        },
+    ],
+}
+
+
+def _should_use_checkbox_section_strategy(doc_type: str, pages_result: List[Dict[str, Any]]) -> bool:
+    if doc_type not in CHECKBOX_SECTION_DOC_TYPES:
+        return False
+    if not parse_bool_env("CHECKBOX_SECTION_STRATEGY_ENABLED", True):
+        return False
+    min_pages = max(1, parse_int_env("CHECKBOX_SECTION_MIN_PAGES", 1))
+    return len(pages_result or []) >= min_pages
+
+
+def _build_checkbox_section_specs(
+    doc_type: str,
+    schema_key: str,
+    raw_schema: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    section_defs = CHECKBOX_SECTION_SCHEMA_PATHS.get(doc_type, [])
+    specs: List[Dict[str, Any]] = []
+    for idx, section_def in enumerate(section_defs, start=1):
+        include_paths = section_def.get("include_paths") or []
+        if not isinstance(include_paths, list) or not include_paths:
+            continue
+        subset = _build_group_schema_subset(schema_key, raw_schema, include_paths)
+        if not _schema_subset_has_content_fields(subset):
+            continue
+        raw_hints = section_def.get("page_hints") or []
+        page_hints = []
+        for hint in raw_hints:
+            try:
+                value = int(hint)
+            except Exception:
+                continue
+            if value > 0:
+                page_hints.append(value)
+        keywords = [
+            str(item).strip().lower()
+            for item in (section_def.get("keywords") or [])
+            if str(item).strip()
+        ]
+        specs.append({
+            "section_name": str(section_def.get("section_name") or f"section_{idx}"),
+            "schema": subset,
+            "checkbox_section": bool(section_def.get("checkbox_section")),
+            "page_hints": page_hints,
+            "keywords": keywords,
+        })
+    return specs
+
+
+def _should_capture_checkbox_page_images(doc_type: str) -> bool:
+    if doc_type not in CHECKBOX_SECTION_DOC_TYPES:
+        return False
+    return parse_bool_env("CHECKBOX_SECTION_IMAGE_CAPTURE_ENABLED", True)
+
+
+def _build_page_image_data_url(image: Image.Image) -> Optional[str]:
+    try:
+        max_side = max(640, parse_int_env("CHECKBOX_SECTION_IMAGE_MAX_SIDE", 1400))
+        jpeg_quality = max(30, min(parse_int_env("CHECKBOX_SECTION_IMAGE_JPEG_QUALITY", 72), 95))
+        if image.width > max_side or image.height > max_side:
+            scale = min(max_side / float(image.width), max_side / float(image.height))
+            resized_width = max(1, int(round(image.width * scale)))
+            resized_height = max(1, int(round(image.height * scale)))
+            image = image.resize((resized_width, resized_height), Image.LANCZOS)
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="JPEG", quality=jpeg_quality, optimize=True)
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{encoded}"
+    except Exception as exc:
+        print(f"[SECTION IMAGE] encode_error={exc}")
+        return None
+
+
+def _select_checkbox_section_page_numbers(
+    section_spec: Dict[str, Any],
+    pages_result: List[Dict[str, Any]],
+) -> List[int]:
+    max_images = max(1, min(parse_int_env("CHECKBOX_SECTION_MAX_IMAGES_PER_CALL", 2), 4))
+    available_page_numbers = []
+    for idx, page in enumerate(pages_result or []):
+        try:
+            page_number = int(page.get("page_number") or idx + 1)
+        except Exception:
+            page_number = idx + 1
+        if page_number > 0:
+            available_page_numbers.append(page_number)
+    if not available_page_numbers:
+        return []
+
+    selected: List[int] = []
+    hints = section_spec.get("page_hints") or []
+    for hint in hints:
+        try:
+            hint_page = int(hint)
+        except Exception:
+            continue
+        if hint_page in available_page_numbers and hint_page not in selected:
+            selected.append(hint_page)
+        if len(selected) >= max_images:
+            return selected[:max_images]
+
+    keywords = [str(item).strip().lower() for item in (section_spec.get("keywords") or []) if str(item).strip()]
+    if keywords:
+        scored_pages: List[Tuple[int, int]] = []
+        for idx, page in enumerate(pages_result or []):
+            try:
+                page_number = int(page.get("page_number") or idx + 1)
+            except Exception:
+                page_number = idx + 1
+            page_text = f"{page.get('raw_text') or ''}\n{page.get('clean_text') or ''}".lower()
+            score = sum(1 for keyword in keywords if keyword in page_text)
+            if score > 0:
+                scored_pages.append((score, page_number))
+        for _, page_number in sorted(scored_pages, key=lambda item: (-item[0], item[1])):
+            if page_number not in selected:
+                selected.append(page_number)
+            if len(selected) >= max_images:
+                return selected[:max_images]
+
+    for page_number in sorted(available_page_numbers):
+        if page_number not in selected:
+            selected.append(page_number)
+        if len(selected) >= max_images:
+            break
+    return selected[:max_images]
+
+
+def _collect_checkbox_section_image_urls(
+    section_spec: Dict[str, Any],
+    pages_result: List[Dict[str, Any]],
+) -> List[str]:
+    selected_pages = set(_select_checkbox_section_page_numbers(section_spec, pages_result))
+    image_urls: List[str] = []
+    for idx, page in enumerate(pages_result or []):
+        try:
+            page_number = int(page.get("page_number") or idx + 1)
+        except Exception:
+            page_number = idx + 1
+        if page_number not in selected_pages:
+            continue
+        image_url = page.get(CHECKBOX_SECTION_IMAGE_KEY)
+        if isinstance(image_url, str) and image_url.startswith("data:image/"):
+            image_urls.append(image_url)
+    return image_urls
+
+
+def _iter_visual_checkbox_fields(node: Any, path: str = ""):
+    if is_extraction_field_object(node):
+        source_text = str(node.get("source_text") or "").strip().lower()
+        if source_text == "visual:checkbox" and field_has_value(node):
+            yield path, clone_json_value(node)
+        return
+    if isinstance(node, dict):
+        for key, value in node.items():
+            child_path = f"{path}.{key}" if path else str(key)
+            yield from _iter_visual_checkbox_fields(value, child_path)
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            child_path = f"{path}[{idx}]"
+            yield from _iter_visual_checkbox_fields(item, child_path)
+
+
+def _set_path_value(root: Dict[str, Any], dotted_path: str, value: Any) -> bool:
+    if not dotted_path:
+        return False
+    tokens = [token for token in dotted_path.split(".") if token]
+    if not tokens:
+        return False
+    cursor: Any = root
+    for token in tokens[:-1]:
+        if not isinstance(cursor, dict):
+            return False
+        child = cursor.get(token)
+        if not isinstance(child, dict):
+            child = {}
+            cursor[token] = child
+        cursor = child
+    if not isinstance(cursor, dict):
+        return False
+    cursor[tokens[-1]] = clone_json_value(value)
+    return True
+
+
+def _apply_visual_section_overlays(
+    merged_payload: Dict[str, Any],
+    visual_payloads: List[Dict[str, Any]],
+    chunk_merge_conflicts: List[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], List[str]]:
+    locked_paths: List[str] = []
+    for payload in visual_payloads:
+        for path, value in _iter_visual_checkbox_fields(payload):
+            if not path:
+                continue
+            existing = None
+            cursor: Any = merged_payload
+            ok = True
+            for token in [token for token in path.split(".") if token]:
+                if not isinstance(cursor, dict):
+                    ok = False
+                    break
+                cursor = cursor.get(token)
+            if ok:
+                existing = clone_json_value(cursor)
+            applied = _set_path_value(merged_payload, path, value)
+            if applied:
+                locked_paths.append(path)
+                if field_has_value(existing) and normalize_compare_value(existing) != normalize_compare_value(value):
+                    chunk_merge_conflicts.append({
+                        "field": path,
+                        "kept": value.get("value") if is_extraction_field_object(value) else value,
+                        "rejected": existing.get("value") if is_extraction_field_object(existing) else existing,
+                        "incoming_page_range": "section:visual_overlay",
+                        "reason": "visual_checkbox_override",
+                    })
+    return merged_payload, sorted(set(locked_paths))
+
 def _normalize_doc_type_token(value: Any) -> str:
     token = str(value or "").strip()
     if not token:
@@ -579,6 +982,25 @@ PREVIOUS_CONTEXT:
 {PREVIOUS_CONTEXT}
 
 CURRENT_CHUNK_TEXT:
+{CLEAN_TEXT}
+
+CONF_TEXT:
+{CONF_TEXT}
+"""
+
+SECTION_PROMPT_TEMPLATE = """You are extracting one section from a {DOCUMENT_TYPE} insurance document.
+Return ONLY valid JSON for this section: {SECTION_NAME}.
+
+Rules:
+- Use the SECTION_SCHEMA as the output shape.
+- Use only values present in CLEAN_TEXT/CONF_TEXT (and image when provided).
+- If a field is absent, keep value null.
+- For checkbox/tick values read from image, set source_text exactly to "visual:checkbox".
+
+SECTION_SCHEMA:
+{SECTION_SCHEMA}
+
+CLEAN_TEXT:
 {CLEAN_TEXT}
 
 CONF_TEXT:
@@ -1542,6 +1964,8 @@ def process_document_ocr_only(
     pdf_parallel_threshold_pages = max(1, parse_int_env("PDF_PARALLEL_THRESHOLD_PAGES", 1))
     default_pdf_workers = min(4, os.cpu_count() or 2)
     pdf_parallel_workers = min(max(1, parse_int_env("PDF_PARALLEL_PAGE_WORKERS", default_pdf_workers)), 8)
+    capture_section_images = _should_capture_checkbox_page_images(doc_type)
+    capture_max_pages = max(1, min(parse_int_env("CHECKBOX_CAPTURE_MAX_PAGES", 3), 10))
 
     try:
         if doc_type == "CLAIMANT_STATEMENT_FORM" and parse_bool_env("NANONETS_CLAIM_FORM_OCR_ENABLED", True):
@@ -1566,6 +1990,29 @@ def process_document_ocr_only(
                     "nanonets_error": str(nanonets_exc),
                     "nanonets_fallback_local": True,
                 }
+            if pages_result and capture_section_images:
+                try:
+                    if filename.lower().endswith(".pdf") or file_bytes.startswith(b"%PDF"):
+                        if HAS_PYMUPDF:
+                            pdf_doc = fitz.open(stream=file_bytes, filetype="pdf")
+                            for idx in range(min(len(pdf_doc), capture_max_pages)):
+                                page = pdf_doc.load_page(idx)
+                                pix = page.get_pixmap(matrix=fitz.Matrix(150 / 72, 150 / 72))
+                                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                                image_url = _build_page_image_data_url(img)
+                                if not image_url:
+                                    continue
+                                if idx < len(pages_result):
+                                    pages_result[idx][CHECKBOX_SECTION_IMAGE_KEY] = image_url
+                                    pages_result[idx]["page_number"] = int(pages_result[idx].get("page_number") or idx + 1)
+                    else:
+                        img = Image.open(io.BytesIO(file_bytes)).convert("RGB")
+                        image_url = _build_page_image_data_url(img)
+                        if image_url and pages_result:
+                            pages_result[0][CHECKBOX_SECTION_IMAGE_KEY] = image_url
+                            pages_result[0]["page_number"] = int(pages_result[0].get("page_number") or 1)
+                except Exception as image_exc:
+                    print(f"[SECTION IMAGE] req={request_id} capture_error={image_exc}")
 
         if not pages_result and (filename.lower().endswith(".pdf") or file_bytes.startswith(b"%PDF")):
             if not HAS_PYMUPDF:
@@ -1632,6 +2079,10 @@ def process_document_ocr_only(
                     page_ocr["qr_codes"] = detected_qrs
 
                 page_ocr["page_number"] = page_idx + 1
+                if capture_section_images and (page_idx + 1) <= capture_max_pages:
+                    image_url = _build_page_image_data_url(img)
+                    if image_url:
+                        page_ocr[CHECKBOX_SECTION_IMAGE_KEY] = image_url
                 print(
                     f"[PDF PAGE OCR DONE] req={request_id} doc={doc_type} "
                     f"file={filename} page={page_idx + 1}/{num_pages} "
@@ -1661,6 +2112,10 @@ def process_document_ocr_only(
             page_ocr["ocr_engine_used"] = page_engine
             page_ocr["qr_codes"] = detected_qrs
             page_ocr["page_number"] = 1
+            if capture_section_images and capture_max_pages >= 1:
+                image_url = _build_page_image_data_url(img)
+                if image_url:
+                    page_ocr[CHECKBOX_SECTION_IMAGE_KEY] = image_url
             pages_result.append(page_ocr)
     except HTTPException:
         raise
@@ -1748,6 +2203,11 @@ def run_json_extraction_from_pages(
     schema_key_override: Optional[str] = None,
     schema_override: Optional[Dict[str, Any]] = None,
     disable_group_strategy: bool = False,
+    disable_section_strategy: bool = False,
+    section_prompt_mode: bool = False,
+    section_name_override: Optional[str] = None,
+    input_image_data_urls: Optional[List[str]] = None,
+    cleanup_internal_page_images: bool = True,
 ) -> Dict[str, Any]:
     request_id = request_id or uuid.uuid4().hex[:8]
     extraction_started_at = time.time()
@@ -1775,6 +2235,10 @@ def run_json_extraction_from_pages(
     grounding_issues: List[Dict[str, Any]] = []
     group_strategy_used = False
     group_strategy_groups: List[str] = []
+    section_strategy_used = False
+    section_strategy_sections: List[str] = []
+    section_strategy_visual_sections: List[str] = []
+    section_strategy_visual_locked_fields: List[str] = []
     fallback_state_lock = threading.Lock()
 
     def call_llm_with_retry(
@@ -2041,14 +2505,24 @@ def run_json_extraction_from_pages(
             merged["Conflicts"] = chunk_merge_conflicts
         return normalize_extracted_payload(merged, schema)
 
-    def apply_grounding_checks(payload: Dict[str, Any], full_raw_text: str) -> None:
+    def apply_grounding_checks(
+        payload: Dict[str, Any],
+        full_raw_text: str,
+        skip_paths: Optional[List[str]] = None,
+    ) -> None:
         if not parse_bool_env("LLM_GROUNDING_CHECK_ENABLED", True):
             return
+        skip_path_set = set(skip_paths or [])
 
         def walk(node: Any, path: str) -> None:
             if is_extraction_field_object(node):
                 value = node.get("value")
-                if field_has_value(node) and should_ground_value(path, value) and not is_value_grounded(value, full_raw_text):
+                if (
+                    path not in skip_path_set
+                    and field_has_value(node)
+                    and should_ground_value(path, value)
+                    and not is_value_grounded(value, full_raw_text)
+                ):
                     grounding_issues.append({
                         "field": path,
                         "value": value,
@@ -2225,6 +2699,229 @@ def run_json_extraction_from_pages(
         full_raw_text = "\n".join(page.get("raw_text", "") for page in page_inputs if page.get("raw_text"))
 
         if (
+            not disable_section_strategy
+            and schema_override is None
+            and schema_key_override is None
+            and _should_use_checkbox_section_strategy(doc_type, pages_result)
+        ):
+            section_specs = _build_checkbox_section_specs(doc_type, schema_key, raw_schema)
+            if len(section_specs) >= 2:
+                print(
+                    f"[SECTION STRATEGY START] req={request_id} doc={doc_type} "
+                    f"pages={len(pages_result)} sections={len(section_specs)}"
+                )
+                section_started_at = time.time()
+                section_results: Dict[str, Dict[str, Any]] = {}
+                section_errors: List[str] = []
+                section_order = [str(spec.get("section_name")) for spec in section_specs]
+                section_max_workers = max(
+                    1,
+                    min(parse_int_env("CHECKBOX_SECTION_MAX_WORKERS", 4), len(section_specs), 6),
+                )
+
+                def run_section_extraction(section_spec: Dict[str, Any], section_index: int) -> Dict[str, Any]:
+                    section_name = str(section_spec.get("section_name") or f"section_{section_index}")
+                    section_schema = section_spec.get("schema")
+                    if not isinstance(section_schema, dict):
+                        return {
+                            "section_name": section_name,
+                            "success": False,
+                            "error_type": "invalid_section_schema",
+                            "used_image": False,
+                            "response": None,
+                        }
+                    use_vision = (
+                        bool(section_spec.get("checkbox_section"))
+                        and not is_huggingface
+                        and parse_bool_env("CHECKBOX_SECTION_VISION_ENABLED", True)
+                    )
+                    image_urls = _collect_checkbox_section_image_urls(section_spec, pages_result) if use_vision else []
+                    section_response = run_json_extraction_from_pages(
+                        doc_type=doc_type,
+                        pages_result=pages_result,
+                        filename=filename,
+                        request_id=f"{request_id}_sec_{section_index}",
+                        validate_output=False,
+                        schema_key_override=schema_key,
+                        schema_override=section_schema,
+                        disable_group_strategy=True,
+                        disable_section_strategy=True,
+                        section_prompt_mode=True,
+                        section_name_override=section_name,
+                        input_image_data_urls=image_urls,
+                        cleanup_internal_page_images=False,
+                    )
+                    return {
+                        "section_name": section_name,
+                        "success": bool(section_response.get("success")) and isinstance(section_response.get("extracted_data"), dict),
+                        "error_type": section_response.get("error_type"),
+                        "used_image": bool(image_urls),
+                        "response": section_response,
+                    }
+
+                with ThreadPoolExecutor(max_workers=section_max_workers) as executor:
+                    future_to_section = {
+                        executor.submit(run_section_extraction, section_spec, idx): str(section_spec.get("section_name") or f"section_{idx}")
+                        for idx, section_spec in enumerate(section_specs, start=1)
+                    }
+                    for future in concurrent.futures.as_completed(future_to_section):
+                        section_name = future_to_section[future]
+                        try:
+                            section_result = future.result()
+                        except Exception as section_exc:
+                            section_errors.append(f"{section_name}:exception:{section_exc}")
+                            continue
+                        if not section_result.get("success"):
+                            section_errors.append(f"{section_name}:{section_result.get('error_type') or 'failed'}")
+                            continue
+                        section_results[section_name] = section_result
+
+                ordered_section_results = [
+                    section_results[name]
+                    for name in section_order
+                    if name in section_results
+                ]
+                if not section_errors and len(ordered_section_results) == len(section_specs):
+                    section_payloads = [
+                        (item.get("response") or {}).get("extracted_data") or {}
+                        for item in ordered_section_results
+                    ]
+                    section_merge_chunks = [
+                        {
+                            "page_range": f"section:{item.get('section_name')}",
+                            "raw_text": full_raw_text or full_clean_text,
+                        }
+                        for item in ordered_section_results
+                    ]
+                    extracted_data = merge_chunk_payloads(
+                        section_payloads,
+                        section_merge_chunks,
+                        schema,
+                        full_raw_text or full_clean_text,
+                    )
+                    visual_payloads = [
+                        (item.get("response") or {}).get("extracted_data") or {}
+                        for item in ordered_section_results
+                        if item.get("used_image")
+                    ]
+                    visual_locked_paths: List[str] = []
+                    if visual_payloads:
+                        extracted_data, visual_locked_paths = _apply_visual_section_overlays(
+                            extracted_data,
+                            visual_payloads,
+                            chunk_merge_conflicts,
+                        )
+                    apply_grounding_checks(
+                        extracted_data,
+                        full_raw_text or full_clean_text,
+                        skip_paths=visual_locked_paths,
+                    )
+                    if validate_output:
+                        validation_result = validate_document(doc_type, extracted_data)
+                        if validation_result.get("status") != "OK":
+                            return {"success": False, **validation_result}
+
+                    extraction_ms = int((time.time() - section_started_at) * 1000)
+                    provider_values: List[str] = []
+                    model_values: List[str] = []
+                    chunked_extraction_used = False
+                    chunk_count = 0
+                    chunk_token_estimates = []
+                    chunk_extraction_metrics = []
+                    total_token_estimate = 0
+                    llm_fallback_used = False
+                    section_strategy_used = True
+                    section_strategy_sections = [str(item.get("section_name")) for item in ordered_section_results]
+                    section_strategy_visual_sections = [
+                        str(item.get("section_name"))
+                        for item in ordered_section_results
+                        if item.get("used_image")
+                    ]
+                    section_strategy_visual_locked_fields = sorted(visual_locked_paths)
+
+                    for item in ordered_section_results:
+                        section_name = str(item.get("section_name"))
+                        section_response = item.get("response") or {}
+                        metrics = section_response.get("llm_metrics") or {}
+                        total_token_estimate += int(metrics.get("estimated_input_tokens") or 0)
+                        chunked_extraction_used = chunked_extraction_used or bool(metrics.get("chunked_extraction_used"))
+                        chunk_count += int(metrics.get("chunk_count") or 0)
+                        chunk_token_estimates.extend(list(metrics.get("chunk_token_estimates") or []))
+                        for metric in metrics.get("chunk_extraction_metrics") or []:
+                            metric_item = clone_json_value(metric)
+                            if isinstance(metric_item, dict):
+                                metric_item["section"] = section_name
+                                chunk_extraction_metrics.append(metric_item)
+                        provider = section_response.get("llm_provider")
+                        model = section_response.get("llm_model")
+                        if isinstance(provider, str) and provider:
+                            provider_values.append(provider)
+                        if isinstance(model, str) and model:
+                            model_values.append(model)
+                        if section_response.get("llm_fallback_used"):
+                            llm_fallback_used = True
+
+                    unique_providers = sorted(set(provider_values))
+                    unique_models = sorted(set(model_values))
+                    if len(unique_providers) > 1:
+                        llm_provider = "mixed"
+                    elif unique_providers:
+                        llm_provider = unique_providers[0]
+                    if len(unique_models) > 1:
+                        llm_model = "+".join(unique_models)
+                    elif unique_models:
+                        llm_model = unique_models[0]
+                    llm_fallback_reason = "section_strategy_fallback" if llm_fallback_used else None
+
+                    print(
+                        f"[SECTION STRATEGY DONE] req={request_id} doc={doc_type} "
+                        f"sections={len(section_strategy_sections)} visual_sections={len(section_strategy_visual_sections)} "
+                        f"ms={extraction_ms}"
+                    )
+                    return {
+                        "success": True,
+                        "doc_type": resolved_doc_type,
+                        "llm_provider": llm_provider,
+                        "llm_model": llm_model,
+                        "llm_fallback_used": llm_fallback_used,
+                        "llm_fallback_reason": llm_fallback_reason,
+                        "extracted_data": extracted_data,
+                        "llm_metrics": {
+                            "classification_ms": classification_ms,
+                            "extraction_ms": extraction_ms,
+                            "fallback_extraction_ms": fallback_extraction_ms,
+                            "input_clean_chars": clean_text_chars,
+                            "input_conf_chars": conf_text_chars,
+                            "input_truncated": llm_input_truncated,
+                            "estimated_input_tokens": total_token_estimate,
+                            "chunked_extraction_used": chunked_extraction_used,
+                            "chunk_count": chunk_count,
+                            "chunk_token_estimates": chunk_token_estimates,
+                            "chunk_extraction_metrics": chunk_extraction_metrics,
+                            "chunk_merge_conflicts": chunk_merge_conflicts,
+                            "grounding_issues": grounding_issues,
+                            "request_timeout_s": llm_request_timeout_s,
+                            "retry_count": llm_retry_count,
+                            "group_strategy_used": False,
+                            "group_strategy_group_count": 0,
+                            "group_strategy_groups": [],
+                            "section_strategy_used": section_strategy_used,
+                            "section_strategy_section_count": len(section_strategy_sections),
+                            "section_strategy_sections": section_strategy_sections,
+                            "section_strategy_visual_sections": section_strategy_visual_sections,
+                            "section_strategy_visual_locked_fields": section_strategy_visual_locked_fields,
+                        },
+                        "pipeline_metrics": {
+                            "llm_stage_ms": int((time.time() - extraction_started_at) * 1000),
+                        },
+                    }
+
+                print(
+                    f"[SECTION STRATEGY FALLBACK] req={request_id} doc={doc_type} "
+                    f"errors={section_errors or ['unknown']}"
+                )
+
+        if (
             not disable_group_strategy
             and schema_override is None
             and schema_key_override is None
@@ -2257,6 +2954,8 @@ def run_json_extraction_from_pages(
                         schema_key_override=schema_key,
                         schema_override=group_schema,
                         disable_group_strategy=True,
+                        disable_section_strategy=True,
+                        cleanup_internal_page_images=False,
                     )
                     if not group_response.get("success") or not isinstance(group_response.get("extracted_data"), dict):
                         group_errors.append(f"{group_name}:{group_response.get('error_type') or 'failed'}")
@@ -2352,6 +3051,11 @@ def run_json_extraction_from_pages(
                             "group_strategy_used": True,
                             "group_strategy_group_count": len(group_strategy_groups),
                             "group_strategy_groups": group_strategy_groups,
+                            "section_strategy_used": False,
+                            "section_strategy_section_count": 0,
+                            "section_strategy_sections": [],
+                            "section_strategy_visual_sections": [],
+                            "section_strategy_visual_locked_fields": [],
                         },
                         "pipeline_metrics": {
                             "llm_stage_ms": int((time.time() - extraction_started_at) * 1000),
@@ -2391,11 +3095,32 @@ def run_json_extraction_from_pages(
                 f"estimated_tokens={total_token_estimate}"
             )
 
-        prompt = PROMPT_TEMPLATE.format(
-            DOCUMENT_TYPE=schema_key,
-            SCHEMA=schema_compact,
-            CLEAN_TEXT=clean_text,
-            CONF_TEXT=conf_text,
+        def build_extraction_prompt(
+            schema_key_for_prompt: str,
+            schema_compact_text: str,
+            clean_text_value: str,
+            conf_text_value: str,
+        ) -> str:
+            if section_prompt_mode:
+                return SECTION_PROMPT_TEMPLATE.format(
+                    DOCUMENT_TYPE=schema_key_for_prompt,
+                    SECTION_NAME=section_name_override or "section",
+                    SECTION_SCHEMA=schema_compact_text,
+                    CLEAN_TEXT=clean_text_value,
+                    CONF_TEXT=conf_text_value,
+                )
+            return PROMPT_TEMPLATE.format(
+                DOCUMENT_TYPE=schema_key_for_prompt,
+                SCHEMA=schema_compact_text,
+                CLEAN_TEXT=clean_text_value,
+                CONF_TEXT=conf_text_value,
+            )
+
+        prompt = build_extraction_prompt(
+            schema_key,
+            schema_compact,
+            clean_text,
+            conf_text,
         )
 
         fallback_model = os.getenv("FALLBACK_OPENAI_MODEL", "gpt-4o")
@@ -2403,12 +3128,29 @@ def run_json_extraction_from_pages(
             llm_provider == "huggingface" or (llm_provider == "openai" and fallback_model != llm_model)
         )
 
-        def build_completion_kwargs(prompt_text: str, model_name: str, response_format_enabled: bool) -> Dict[str, Any]:
+        def build_completion_kwargs(
+            prompt_text: str,
+            model_name: str,
+            response_format_enabled: bool,
+            image_data_urls: Optional[List[str]] = None,
+        ) -> Dict[str, Any]:
+            user_content: Any = prompt_text
+            if image_data_urls and not is_huggingface:
+                multimodal_content = [{"type": "text", "text": prompt_text}]
+                for image_url in image_data_urls:
+                    if not isinstance(image_url, str) or not image_url.startswith("data:image/"):
+                        continue
+                    multimodal_content.append({
+                        "type": "image_url",
+                        "image_url": {"url": image_url},
+                    })
+                if len(multimodal_content) > 1:
+                    user_content = multimodal_content
             kwargs = {
                 "model": model_name,
                 "messages": [
                     {"role": "system", "content": "You are a precise JSON data extraction engine."},
-                    {"role": "user", "content": prompt_text},
+                    {"role": "user", "content": user_content},
                 ],
                 "temperature": 0.0,
             }
@@ -2438,6 +3180,7 @@ def run_json_extraction_from_pages(
         def try_openai_fallback(
             reason: str,
             fallback_prompt: Optional[str] = None,
+            fallback_image_data_urls: Optional[List[str]] = None,
             run_validation: bool = True,
             stage: str = "fallback_extraction",
             mutate_state: bool = True,
@@ -2449,7 +3192,12 @@ def run_json_extraction_from_pages(
                     llm_fallback_reason = "cloud_fallback_no_api_key"
                 return None, None
             fallback_client = OpenAI(api_key=fallback_key, timeout=llm_request_timeout_s, max_retries=0)
-            fallback_kwargs = build_completion_kwargs(fallback_prompt or prompt, fallback_model, True)
+            fallback_kwargs = build_completion_kwargs(
+                fallback_prompt or prompt,
+                fallback_model,
+                True,
+                image_data_urls=fallback_image_data_urls,
+            )
             try:
                 fallback_start = time.time()
                 fallback_resp = call_llm_with_retry(
@@ -2488,8 +3236,17 @@ def run_json_extraction_from_pages(
                     llm_fallback_reason = "cloud_fallback_error"
                 return None, None
 
-        def run_primary_prompt(prompt_text: str, stage: str) -> Tuple[str, int]:
-            kwargs = build_completion_kwargs(prompt_text, llm_model, supports_response_format)
+        def run_primary_prompt(
+            prompt_text: str,
+            stage: str,
+            image_data_urls: Optional[List[str]] = None,
+        ) -> Tuple[str, int]:
+            kwargs = build_completion_kwargs(
+                prompt_text,
+                llm_model,
+                supports_response_format,
+                image_data_urls=image_data_urls,
+            )
             started_at = time.time()
             response = call_llm_with_retry(client, kwargs, stage)
             duration_ms = int((time.time() - started_at) * 1000)
@@ -2513,7 +3270,7 @@ def run_json_extraction_from_pages(
             stage = f"chunk_{chunk.get('index')}_extraction"
             fallback_attempted = False
             try:
-                response_text, duration_ms = run_primary_prompt(chunk_prompt, stage)
+                response_text, duration_ms = run_primary_prompt(chunk_prompt, stage, None)
                 payload, validation_result, parse_error = parse_payload(
                     response_text,
                     provider_name,
@@ -2532,6 +3289,7 @@ def run_json_extraction_from_pages(
                     fallback_data, fallback_validation = try_openai_fallback(
                         f"chunk_{chunk.get('index')}_{parse_error or 'invalid'}",
                         fallback_prompt=chunk_prompt,
+                        fallback_image_data_urls=None,
                         run_validation=False,
                         stage=f"fallback_chunk_{chunk.get('index')}",
                         mutate_state=False,
@@ -2554,6 +3312,7 @@ def run_json_extraction_from_pages(
                     fallback_data, fallback_validation = try_openai_fallback(
                         f"chunk_{chunk.get('index')}_primary_error",
                         fallback_prompt=chunk_prompt,
+                        fallback_image_data_urls=None,
                         run_validation=False,
                         stage=f"fallback_chunk_{chunk.get('index')}",
                         mutate_state=False,
@@ -2571,7 +3330,11 @@ def run_json_extraction_from_pages(
                         raise ValueError(f"chunk validation failed: {fallback_validation}") from primary_exc
                 raise
 
-        if total_token_estimate > chunk_threshold:
+        if (
+            total_token_estimate > chunk_threshold
+            and not section_prompt_mode
+            and not input_image_data_urls
+        ):
             chunks, chunk_error = build_page_chunks(page_inputs, schema_token_estimate)
             chunk_count = len(chunks)
             chunk_token_estimates = [int(chunk.get("token_estimate") or 0) for chunk in chunks]
@@ -2639,11 +3402,18 @@ def run_json_extraction_from_pages(
         else:
             response_text = None
             try:
-                response_text, extraction_ms = run_primary_prompt(prompt, "extraction")
+                response_text, extraction_ms = run_primary_prompt(
+                    prompt,
+                    "extraction",
+                    input_image_data_urls,
+                )
             except Exception:
                 extraction_ms = int((time.time() - extraction_started_at) * 1000)
                 if fallback_enabled:
-                    extracted_data, fallback_validation_result = try_openai_fallback("primary_extraction_error")
+                    extracted_data, fallback_validation_result = try_openai_fallback(
+                        "primary_extraction_error",
+                        fallback_image_data_urls=input_image_data_urls,
+                    )
                     if extracted_data is None and fallback_validation_result:
                         return {"success": False, **fallback_validation_result}
                 if extracted_data is None:
@@ -2661,13 +3431,19 @@ def run_json_extraction_from_pages(
                 provider_name = "huggingface" if is_huggingface else "openai"
                 extracted_data, validation_result, parse_error = parse_payload(response_text, provider_name)
                 if validation_result is not None and fallback_enabled:
-                    fallback_data, fallback_validation_result = try_openai_fallback("primary_validation_failed")
+                    fallback_data, fallback_validation_result = try_openai_fallback(
+                        "primary_validation_failed",
+                        fallback_image_data_urls=input_image_data_urls,
+                    )
                     if fallback_data is not None:
                         extracted_data = fallback_data
                     elif fallback_validation_result:
                         return {"success": False, **fallback_validation_result}
                 elif parse_error and fallback_enabled:
-                    fallback_data, fallback_validation_result = try_openai_fallback(f"primary_{parse_error}")
+                    fallback_data, fallback_validation_result = try_openai_fallback(
+                        f"primary_{parse_error}",
+                        fallback_image_data_urls=input_image_data_urls,
+                    )
                     if fallback_data is not None:
                         extracted_data = fallback_data
                     elif fallback_validation_result:
@@ -2715,12 +3491,21 @@ def run_json_extraction_from_pages(
                 "group_strategy_used": group_strategy_used,
                 "group_strategy_group_count": len(group_strategy_groups),
                 "group_strategy_groups": group_strategy_groups,
+                "section_strategy_used": section_strategy_used,
+                "section_strategy_section_count": len(section_strategy_sections),
+                "section_strategy_sections": section_strategy_sections,
+                "section_strategy_visual_sections": section_strategy_visual_sections,
+                "section_strategy_visual_locked_fields": section_strategy_visual_locked_fields,
             },
             "pipeline_metrics": {
                 "llm_stage_ms": int((time.time() - extraction_started_at) * 1000),
             },
         }
     finally:
+        if cleanup_internal_page_images:
+            for page in pages_result or []:
+                if isinstance(page, dict):
+                    page.pop(CHECKBOX_SECTION_IMAGE_KEY, None)
         print(
             f"[LLM STAGE DONE] req={request_id} doc={doc_type} provider={llm_provider or 'none'} "
             f"model={llm_model or 'none'} llm_ms={int((time.time() - extraction_started_at) * 1000)}"
