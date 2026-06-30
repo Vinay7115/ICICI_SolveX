@@ -150,6 +150,188 @@ STAGE2_UNNATURAL_DOC_TYPES = {
     "newspaper_cutting",
 }
 
+GROUP_STRATEGY_DOC_TYPES = {
+    "CLAIMANT_STATEMENT_FORM",
+    "PAN_CARD",
+    "MEDICO_LEGAL_CERT",
+    "HOSPITALIZATION_RECORDS",
+    "POSTMORTEM_REPORT",
+    "INQUEST_REPORT",
+    "FINAL_POLICE_REPORT",
+    "VISCERA_REPORT",
+}
+
+GROUP_STRATEGY_SCHEMA_PATHS: Dict[str, List[Tuple[str, List[str]]]] = {
+    "CLAIMANT_STATEMENT_FORM": [
+        ("claimant_identity_contact", ["Claimant", "Witness", "Declarant"]),
+        ("life_assured_and_event", ["LifeAssured", "Police"]),
+        ("medical_and_lifestyle", ["Medical", "Lifestyle"]),
+        ("care_network", ["Hospital", "TreatingDoctor", "FamilyDoctor", "LastAttendingDoctor"]),
+        ("financial_and_payout", ["Bank", "Insurance", "Payout", "AdditionalRemarks"]),
+    ],
+    "PAN_CARD": [
+        ("person_and_identifiers", ["Person", "Identifiers"]),
+        ("family", ["Family"]),
+        ("issuing_authority", ["IssuingAuthority", "CertificateMetadata", "AdditionalRemarks"]),
+    ],
+    "MEDICO_LEGAL_CERT": [
+        ("certificate_meta", ["extracted_entities.CertificateNumber", "extracted_entities.FormNumber", "extracted_entities.DateOfIssue"]),
+        ("deceased_and_category", ["extracted_entities.Deceased", "extracted_entities.DeathCategory"]),
+        ("cause_of_death", ["extracted_entities.CauseOfDeath"]),
+        ("issuer_and_hospital", ["extracted_entities.IssuingDoctor", "extracted_entities.Hospital"]),
+    ],
+    "HOSPITALIZATION_RECORDS": [
+        ("patient_and_hospital", ["extracted_entities.Patient", "extracted_entities.Hospital"]),
+        ("admission_discharge", ["extracted_entities.Admission", "extracted_entities.Discharge"]),
+        ("diagnosis_and_death", ["extracted_entities.Diagnosis", "extracted_entities.CauseOfDeath", "extracted_entities.DeathCategory"]),
+        ("care_team", ["extracted_entities.TreatingTeam"]),
+    ],
+    "POSTMORTEM_REPORT": [
+        ("case_meta", [
+            "extracted_entities.PMRNumber",
+            "extracted_entities.DateOfPostmortem",
+            "extracted_entities.TimeOfPostmortem",
+            "extracted_entities.DateOfReport",
+            "extracted_entities.FIRNumber",
+            "extracted_entities.InquestReportNumber",
+            "extracted_entities.RequisitionBy",
+        ]),
+        ("deceased_and_findings", [
+            "extracted_entities.Deceased",
+            "extracted_entities.ExternalExamination",
+            "extracted_entities.InternalExamination",
+            "extracted_entities.VisceraSamples",
+        ]),
+        ("cause_and_category", ["extracted_entities.CauseOfDeath", "extracted_entities.DeathCategory"]),
+        ("doctor_and_hospital", ["extracted_entities.ConductingDoctor", "extracted_entities.Hospital"]),
+    ],
+    "INQUEST_REPORT": [
+        ("inquest_meta", [
+            "extracted_entities.ReportNumber",
+            "extracted_entities.ReportType",
+            "extracted_entities.CrPCSection",
+            "extracted_entities.FIRNumber",
+            "extracted_entities.DateOfInquest",
+            "extracted_entities.TimeOfInquest",
+        ]),
+        ("deceased_incident_scene", ["extracted_entities.Deceased", "extracted_entities.Incident", "extracted_entities.SceneObservations"]),
+        ("death_assessment", [
+            "extracted_entities.SuspectedCauseOfDeath",
+            "extracted_entities.MannerOfDeath",
+            "extracted_entities.PostmortemRecommended",
+            "extracted_entities.DeathCategory",
+        ]),
+        ("witness_and_officer", ["extracted_entities.Witnesses", "extracted_entities.ConductingOfficer"]),
+    ],
+    "FINAL_POLICE_REPORT": [
+        ("report_and_case_meta", [
+            "extracted_entities.ReportType",
+            "extracted_entities.FIRNumber",
+            "extracted_entities.DateOfReport",
+            "extracted_entities.CrPCSection",
+            "extracted_entities.PoliceStation",
+            "extracted_entities.CourtReferenceNumber",
+            "extracted_entities.CourtName",
+        ]),
+        ("deceased_and_incident", ["extracted_entities.Deceased", "extracted_entities.Incident"]),
+        ("investigation_and_conclusion", [
+            "extracted_entities.Investigation",
+            "extracted_entities.FinalConclusion",
+            "extracted_entities.NatureOfDeath",
+            "extracted_entities.DeathCategory",
+        ]),
+        ("accused_and_officer", ["extracted_entities.Accused", "extracted_entities.InvestigatingOfficer"]),
+    ],
+    "VISCERA_REPORT": [
+        ("report_and_references", [
+            "extracted_entities.ReportNumber",
+            "extracted_entities.DateOfReport",
+            "extracted_entities.DateSamplesReceived",
+            "extracted_entities.PMRReferenceNumber",
+            "extracted_entities.FIRNumber",
+            "extracted_entities.Lab",
+        ]),
+        ("deceased_and_samples", ["extracted_entities.Deceased", "extracted_entities.SamplesAnalyzed"]),
+        ("findings_and_conclusion", ["extracted_entities.Findings", "extracted_entities.Conclusion", "extracted_entities.DeathCategory"]),
+        ("examiner", ["extracted_entities.Examiner"]),
+    ],
+}
+
+
+def _copy_schema_path_subset(src: Dict[str, Any], dst: Dict[str, Any], path_tokens: List[str]) -> None:
+    if not path_tokens or not isinstance(src, dict):
+        return
+    key = path_tokens[0]
+    if key not in src:
+        return
+    if len(path_tokens) == 1:
+        dst[key] = clone_json_value(src[key])
+        return
+    child = src.get(key)
+    if not isinstance(child, dict):
+        return
+    target = dst.get(key)
+    if not isinstance(target, dict):
+        target = {}
+        dst[key] = target
+    _copy_schema_path_subset(child, target, path_tokens[1:])
+
+
+def _build_group_schema_subset(
+    schema_key: str,
+    raw_schema: Dict[str, Any],
+    include_paths: List[str],
+) -> Dict[str, Any]:
+    clean_schema = strip_schema_prompt_comments(clone_json_value(raw_schema))
+    subset: Dict[str, Any] = {}
+    for field in SCHEMA_METADATA_FIELDS:
+        if field == "document_type":
+            subset[field] = clean_schema.get(field) or schema_key
+        else:
+            subset[field] = clean_schema.get(field, clone_json_value(SCHEMA_METADATA_DEFAULTS[field]))
+
+    for path in include_paths:
+        tokens = [part for part in str(path).split(".") if part]
+        if not tokens:
+            continue
+        _copy_schema_path_subset(clean_schema, subset, tokens)
+
+    subset["LowConfidenceFields"] = clean_schema.get("LowConfidenceFields", [])
+    subset["UnmappedFields"] = clean_schema.get("UnmappedFields", [])
+    return subset
+
+
+def _schema_subset_has_content_fields(schema_subset: Dict[str, Any]) -> bool:
+    for key in schema_subset.keys():
+        if key in SCHEMA_METADATA_FIELDS or key in {"LowConfidenceFields", "UnmappedFields"}:
+            continue
+        return True
+    return False
+
+
+def _build_group_schema_specs(
+    doc_type: str,
+    schema_key: str,
+    raw_schema: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    group_defs = GROUP_STRATEGY_SCHEMA_PATHS.get(doc_type, [])
+    specs: List[Dict[str, Any]] = []
+    for group_name, include_paths in group_defs:
+        subset = _build_group_schema_subset(schema_key, raw_schema, include_paths)
+        if not _schema_subset_has_content_fields(subset):
+            continue
+        specs.append({"group_name": group_name, "schema": subset})
+    return specs
+
+
+def _should_use_group_strategy(doc_type: str, pages_result: List[Dict[str, Any]]) -> bool:
+    if doc_type not in GROUP_STRATEGY_DOC_TYPES:
+        return False
+    if not parse_bool_env("GROUP_STRATEGY_ENABLED", True):
+        return False
+    min_pages = max(5, parse_int_env("GROUP_STRATEGY_MIN_PAGES", 5))
+    return len(pages_result or []) >= min_pages
+
 
 def _normalize_doc_type_token(value: Any) -> str:
     token = str(value or "").strip()
@@ -1563,6 +1745,9 @@ def run_json_extraction_from_pages(
     filename: str = "uploaded_file",
     request_id: Optional[str] = None,
     validate_output: bool = True,
+    schema_key_override: Optional[str] = None,
+    schema_override: Optional[Dict[str, Any]] = None,
+    disable_group_strategy: bool = False,
 ) -> Dict[str, Any]:
     request_id = request_id or uuid.uuid4().hex[:8]
     extraction_started_at = time.time()
@@ -1588,6 +1773,8 @@ def run_json_extraction_from_pages(
     chunk_extraction_metrics: List[Dict[str, Any]] = []
     chunk_merge_conflicts: List[Dict[str, Any]] = []
     grounding_issues: List[Dict[str, Any]] = []
+    group_strategy_used = False
+    group_strategy_groups: List[str] = []
     fallback_state_lock = threading.Lock()
 
     def call_llm_with_retry(
@@ -1890,8 +2077,8 @@ def run_json_extraction_from_pages(
 
     try:
         resolved_doc_type = doc_type
-        schema_key = DOC_TYPE_MAPPING.get(doc_type)
-        if doc_type in ["IDENTITY_PROOF", "ADDRESS_PROOF"]:
+        schema_key = schema_key_override or DOC_TYPE_MAPPING.get(doc_type)
+        if doc_type in ["IDENTITY_PROOF", "ADDRESS_PROOF"] and schema_key_override is None:
             schema_key = "GENERIC_IDENTITY"
 
         hf_enabled = parse_bool_env("ENABLE_HUGGINGFACE", False)
@@ -1944,7 +2131,10 @@ def run_json_extraction_from_pages(
             )
 
         strict_classifier_for_fixed = parse_bool_env("STEP1_CLASSIFIER_FOR_FIXED_DOCS", False)
-        should_run_classifier = doc_type in ["IDENTITY_PROOF", "ADDRESS_PROOF"] or strict_classifier_for_fixed
+        allow_doc_classifier = schema_key_override is None and schema_override is None
+        should_run_classifier = allow_doc_classifier and (
+            doc_type in ["IDENTITY_PROOF", "ADDRESS_PROOF"] or strict_classifier_for_fixed
+        )
         if clean_text.strip() and should_run_classifier:
             classifier_data = fast_classify_identity_document(clean_text) if doc_type in ["IDENTITY_PROOF", "ADDRESS_PROOF"] else None
             if classifier_data:
@@ -2006,7 +2196,7 @@ def run_json_extraction_from_pages(
                 except Exception as ce:
                     print(f"[CLASSIFIER ERROR] req={request_id} error={ce}")
 
-        raw_schema = get_combined_schemas().get(schema_key)
+        raw_schema = schema_override if schema_override is not None else get_combined_schemas().get(schema_key)
         if not raw_schema or not clean_text:
             return {
                 "success": True,
@@ -2033,6 +2223,146 @@ def run_json_extraction_from_pages(
         full_clean_text = "\n".join(page.get("clean_text", "") for page in page_inputs if page.get("clean_text"))
         full_conf_text = "\n".join(page.get("conf_text", "") for page in page_inputs if page.get("conf_text"))
         full_raw_text = "\n".join(page.get("raw_text", "") for page in page_inputs if page.get("raw_text"))
+
+        if (
+            not disable_group_strategy
+            and schema_override is None
+            and schema_key_override is None
+            and _should_use_group_strategy(doc_type, pages_result)
+        ):
+            group_specs = _build_group_schema_specs(doc_type, schema_key, raw_schema)
+            if len(group_specs) >= 2:
+                print(
+                    f"[GROUP STRATEGY START] req={request_id} doc={doc_type} "
+                    f"pages={len(pages_result)} groups={len(group_specs)}"
+                )
+                group_started_at = time.time()
+                group_results: List[Tuple[str, Dict[str, Any]]] = []
+                group_payloads: List[Dict[str, Any]] = []
+                group_merge_chunks: List[Dict[str, Any]] = []
+                group_errors: List[str] = []
+
+                for idx, spec in enumerate(group_specs, start=1):
+                    group_name = str(spec.get("group_name") or f"group_{idx}")
+                    group_schema = spec.get("schema")
+                    if not isinstance(group_schema, dict):
+                        group_errors.append(f"{group_name}:invalid_schema")
+                        continue
+                    group_response = run_json_extraction_from_pages(
+                        doc_type=doc_type,
+                        pages_result=pages_result,
+                        filename=filename,
+                        request_id=f"{request_id}_{idx}",
+                        validate_output=False,
+                        schema_key_override=schema_key,
+                        schema_override=group_schema,
+                        disable_group_strategy=True,
+                    )
+                    if not group_response.get("success") or not isinstance(group_response.get("extracted_data"), dict):
+                        group_errors.append(f"{group_name}:{group_response.get('error_type') or 'failed'}")
+                        continue
+
+                    group_results.append((group_name, group_response))
+                    group_payloads.append(group_response.get("extracted_data") or {})
+                    group_merge_chunks.append({
+                        "page_range": f"group:{group_name}",
+                        "raw_text": full_raw_text or full_clean_text,
+                    })
+
+                if not group_errors and group_payloads:
+                    extracted_data = merge_chunk_payloads(group_payloads, group_merge_chunks, schema, full_raw_text or full_clean_text)
+                    apply_grounding_checks(extracted_data, full_raw_text or full_clean_text)
+                    if validate_output:
+                        validation_result = validate_document(doc_type, extracted_data)
+                        if validation_result.get("status") != "OK":
+                            return {"success": False, **validation_result}
+
+                    extraction_ms = int((time.time() - group_started_at) * 1000)
+                    group_strategy_groups = [name for name, _ in group_results]
+                    provider_values: List[str] = []
+                    model_values: List[str] = []
+                    chunked_extraction_used = False
+                    chunk_count = 0
+                    chunk_token_estimates = []
+                    chunk_extraction_metrics = []
+                    total_token_estimate = 0
+                    llm_fallback_used = False
+
+                    for group_name, group_response in group_results:
+                        metrics = group_response.get("llm_metrics") or {}
+                        total_token_estimate += int(metrics.get("estimated_input_tokens") or 0)
+                        chunked_extraction_used = chunked_extraction_used or bool(metrics.get("chunked_extraction_used"))
+                        chunk_count += int(metrics.get("chunk_count") or 0)
+                        chunk_token_estimates.extend(list(metrics.get("chunk_token_estimates") or []))
+                        for metric in metrics.get("chunk_extraction_metrics") or []:
+                            item = clone_json_value(metric)
+                            if isinstance(item, dict):
+                                item["group"] = group_name
+                                chunk_extraction_metrics.append(item)
+                        provider = group_response.get("llm_provider")
+                        model = group_response.get("llm_model")
+                        if isinstance(provider, str) and provider:
+                            provider_values.append(provider)
+                        if isinstance(model, str) and model:
+                            model_values.append(model)
+                        if group_response.get("llm_fallback_used"):
+                            llm_fallback_used = True
+
+                    unique_providers = sorted(set(provider_values))
+                    unique_models = sorted(set(model_values))
+                    if len(unique_providers) > 1:
+                        llm_provider = "mixed"
+                    elif unique_providers:
+                        llm_provider = unique_providers[0]
+                    if len(unique_models) > 1:
+                        llm_model = "+".join(unique_models)
+                    elif unique_models:
+                        llm_model = unique_models[0]
+                    llm_fallback_reason = "group_strategy_fallback" if llm_fallback_used else None
+                    group_strategy_used = True
+
+                    print(
+                        f"[GROUP STRATEGY DONE] req={request_id} doc={doc_type} "
+                        f"groups={len(group_strategy_groups)} ms={extraction_ms}"
+                    )
+                    return {
+                        "success": True,
+                        "doc_type": resolved_doc_type,
+                        "llm_provider": llm_provider,
+                        "llm_model": llm_model,
+                        "llm_fallback_used": llm_fallback_used,
+                        "llm_fallback_reason": llm_fallback_reason,
+                        "extracted_data": extracted_data,
+                        "llm_metrics": {
+                            "classification_ms": classification_ms,
+                            "extraction_ms": extraction_ms,
+                            "fallback_extraction_ms": fallback_extraction_ms,
+                            "input_clean_chars": clean_text_chars,
+                            "input_conf_chars": conf_text_chars,
+                            "input_truncated": llm_input_truncated,
+                            "estimated_input_tokens": total_token_estimate,
+                            "chunked_extraction_used": chunked_extraction_used,
+                            "chunk_count": chunk_count,
+                            "chunk_token_estimates": chunk_token_estimates,
+                            "chunk_extraction_metrics": chunk_extraction_metrics,
+                            "chunk_merge_conflicts": chunk_merge_conflicts,
+                            "grounding_issues": grounding_issues,
+                            "request_timeout_s": llm_request_timeout_s,
+                            "retry_count": llm_retry_count,
+                            "group_strategy_used": True,
+                            "group_strategy_group_count": len(group_strategy_groups),
+                            "group_strategy_groups": group_strategy_groups,
+                        },
+                        "pipeline_metrics": {
+                            "llm_stage_ms": int((time.time() - extraction_started_at) * 1000),
+                        },
+                    }
+
+                print(
+                    f"[GROUP STRATEGY FALLBACK] req={request_id} doc={doc_type} "
+                    f"errors={group_errors or ['unknown']}"
+                )
+
         total_token_estimate = (
             estimate_llm_tokens(full_clean_text)
             + estimate_llm_tokens(full_conf_text)
@@ -2382,6 +2712,9 @@ def run_json_extraction_from_pages(
                 "grounding_issues": grounding_issues,
                 "request_timeout_s": llm_request_timeout_s,
                 "retry_count": llm_retry_count,
+                "group_strategy_used": group_strategy_used,
+                "group_strategy_group_count": len(group_strategy_groups),
+                "group_strategy_groups": group_strategy_groups,
             },
             "pipeline_metrics": {
                 "llm_stage_ms": int((time.time() - extraction_started_at) * 1000),
