@@ -64,7 +64,9 @@ class TrustGovernanceAgent:
         # ── 2. External Verification Trust ───────────────────────────────────
         ext = state.external_verification or {}
         external_trust = ext.get("trust_score", 0.80)
-        if not ext.get("hospital_verified", True):
+        # Only a genuine verification FAILURE (False) reduces trust. None means
+        # "no data to check" (neutral) and must not be penalised.
+        if ext.get("hospital_verified") is False:
             external_trust *= 0.80
             reasons.append("Hospital verification failed — external trust reduced")
         if ext.get("metadata_tampered"):
@@ -96,13 +98,27 @@ class TrustGovernanceAgent:
         if nd.get("contradiction_detected"):
             reasons.append("Non-disclosure contradiction detected — trust reduced")
 
-        # ── Weighted aggregation ─────────────────────────────────────────────
+        # ── Weighted aggregation (uses the declared WEIGHTS, incl. non-disclosure) ──
         overall = (
-            0.25 * ocr_trust            +
-            0.25 * external_trust       +
-            0.30 * fraud_trust_component +
-            0.20 * conflict_trust
+            self.WEIGHTS["ocr"]           * ocr_trust             +
+            self.WEIGHTS["external"]      * external_trust        +
+            self.WEIGHTS["fraud"]         * fraud_trust_component +
+            self.WEIGHTS["conflict"]      * conflict_trust        +
+            self.WEIGHTS["nondisclosure"] * nd_trust
         )
+
+        # ── Consistency clamp — trust may never contradict the fraud verdict ──
+        # Without this, a 0.65 fraud score could still yield ~0.72 trust because
+        # high OCR / default conflict scores propped it up. Trust is fundamentally
+        # the inverse of risk, so a high fraud score caps the achievable trust.
+        fraud_ceiling = 1.0 - 0.85 * fraud_risk_score
+        if overall > fraud_ceiling:
+            overall = fraud_ceiling
+            if fraud_risk_score >= 0.50:
+                reasons.append(
+                    f"Trust capped at {fraud_ceiling:.2f} to stay consistent with "
+                    f"fraud risk score {fraud_risk_score:.2f}"
+                )
         overall = round(min(0.99, max(0.01, overall)), 4)
 
         # ── Automation decision — reads flags not just action string ──────────

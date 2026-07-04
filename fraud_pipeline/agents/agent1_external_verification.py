@@ -137,29 +137,54 @@ class ExternalVerificationEngine:
             flags.extend(flag_list)
             evidence.update(ev_map)
 
-        # ── Weighted confidence formula ────────────────────────────────────────
-        confidence = round(
-            (image_score    * 0.30) +
-            (hospital_score * 0.25) +
-            (metadata_score * 0.20) +
-            (fir_score      * 0.15) +
-            (doctor_score   * 0.07) +
-            (geo_score      * 0.03),
-            4,
+        # ── Assessability — did each area have real data to check? ────────────
+        # An area with no underlying data is NEUTRAL: it must neither raise a
+        # fraud signal nor drag down verification confidence. Absence of a
+        # ROHINI ID is not the same as a fictitious hospital.
+        docs_present    = len(state.submitted_documents) > 0
+        geo_addr_present = bool(
+            state.death_information.hospital_address
+            or state.death_information.hospital_name
         )
+        assessable = {
+            "hospital": "ROHINI_ID_MISSING"       not in h_flags,
+            "doctor":   "DOCTOR_REG_NUMBER_MISSING" not in d_flags,
+            "fir":      bool(state.fir_records),
+            "metadata": docs_present,
+            "image":    docs_present,
+            "geo":      geo_addr_present and "GEO_LLM_UNAVAILABLE" not in g_flags,
+        }
+
+        # ── Weighted confidence over ASSESSABLE areas only (renormalized) ─────
+        area_scores = {
+            "image":    (image_score,    0.30),
+            "hospital": (hospital_score, 0.25),
+            "metadata": (metadata_score, 0.20),
+            "fir":      (fir_score,      0.15),
+            "doctor":   (doctor_score,   0.07),
+            "geo":      (geo_score,      0.03),
+        }
+        weighted_sum = sum(score * w for area, (score, w) in area_scores.items() if assessable[area])
+        weight_total = sum(w      for area, (_, w)     in area_scores.items() if assessable[area])
+        if weight_total > 0:
+            confidence = round(weighted_sum / weight_total, 4)
+        else:
+            confidence = 0.80   # nothing assessable — neutral prior, not a penalty
 
         # ── Trust formula with stronger tampering penalties ───────────────────
         trust = round(max(0.05, confidence
                           - (0.30 if img_tampered   else 0.0)
                           - (0.20 if meta_tampered  else 0.0)), 4)
 
-        # ── Derive backward-compat bool fields from float scores ──────────────
-        hospital_verified        = hospital_score >= 0.70
-        doctor_verified          = doctor_score   >= 0.70
-        fir_verified             = fir_score      >= 0.70
-        geo_location_match       = geo_score      >= 0.60
+        # ── Derive tri-state verification fields ──────────────────────────────
+        # None = not assessable (neutral); True/False only when real data exists.
+        hospital_verified        = (hospital_score >= 0.70) if assessable["hospital"] else None
+        doctor_verified          = (doctor_score   >= 0.70) if assessable["doctor"]   else None
+        fir_verified             = (fir_score      >= 0.70) if assessable["fir"]      else None
+        geo_location_match       = (geo_score      >= 0.60) if assessable["geo"]      else None
         image_manipulation_det   = img_tampered
         metadata_tampered_flag   = meta_tampered
+        assessed_area_count      = sum(1 for v in assessable.values() if v)
 
         output = ExternalVerificationOutput(
             # Per-area float scores
@@ -182,6 +207,8 @@ class ExternalVerificationEngine:
             trust_score             = trust,
             validation_flags        = flags,
             flag_evidence           = evidence,
+            assessed_area_count     = assessed_area_count,
+            total_area_count        = 6,
         )
 
         state.external_verification = output.model_dump()

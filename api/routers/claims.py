@@ -1825,29 +1825,6 @@ def process_document_ocr_only(
     capture_max_pages = max(1, min(parse_int_env("CHECKBOX_CAPTURE_MAX_PAGES", 3), 10))
 
     try:
-                try:
-                    if filename.lower().endswith(".pdf") or file_bytes.startswith(b"%PDF"):
-                        if HAS_PYMUPDF:
-                            pdf_doc = fitz.open(stream=file_bytes, filetype="pdf")
-                            for idx in range(min(len(pdf_doc), capture_max_pages)):
-                                page = pdf_doc.load_page(idx)
-                                pix = page.get_pixmap(matrix=fitz.Matrix(150 / 72, 150 / 72))
-                                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                                image_url = _build_page_image_data_url(img)
-                                if not image_url:
-                                    continue
-                                if idx < len(pages_result):
-                                    pages_result[idx][CHECKBOX_SECTION_IMAGE_KEY] = image_url
-                                    pages_result[idx]["page_number"] = int(pages_result[idx].get("page_number") or idx + 1)
-                    else:
-                        img = Image.open(io.BytesIO(file_bytes)).convert("RGB")
-                        image_url = _build_page_image_data_url(img)
-                        if image_url and pages_result:
-                            pages_result[0][CHECKBOX_SECTION_IMAGE_KEY] = image_url
-                            pages_result[0]["page_number"] = int(pages_result[0].get("page_number") or 1)
-                except Exception as image_exc:
-                    print(f"[SECTION IMAGE] req={request_id} capture_error={image_exc}")
-
         if not pages_result and (filename.lower().endswith(".pdf") or file_bytes.startswith(b"%PDF")):
             if not HAS_PYMUPDF:
                 raise HTTPException(

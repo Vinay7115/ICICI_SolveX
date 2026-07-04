@@ -196,12 +196,17 @@ class _FeatureExtractor:
 
         # ── Build vector ───────────────────────────────────────────────────────
         policy_age = max(0, state.policy_age_days or 0)
+        # policy_age == 0 means UNKNOWN (no policy dates supplied), not "brand
+        # new". Treat unknown as neutral so a missing policy document does not
+        # masquerade as an extremely-early-claim fraud signal. (Agent 3 already
+        # treats age 0 as LOW risk — this keeps the ML layer consistent.)
+        policy_known = policy_age > 0
 
         vec = np.array([
             # Layer 1 — Raw claim features (indices 0-7)
-            min(1.0, policy_age / (365.0 * 5)),          # [0]  policy_age_norm (5yr max)
-            1.0 if policy_age < 180 else 0.0,            # [1]  early_flag
-            1.0 if policy_age < 30  else 0.0,            # [2]  very_early_flag
+            min(1.0, policy_age / (365.0 * 5)) if policy_known else 0.60,  # [0] policy_age_norm (neutral if unknown)
+            1.0 if (policy_known and policy_age < 180) else 0.0,           # [1] early_flag
+            1.0 if (policy_known and policy_age < 30)  else 0.0,           # [2] very_early_flag
             1.0 if state.policy_revival_detected else 0.0, # [3] revival_flag
             min(1.0, float(state.policy_sum_assured or 0) / 10_000_000.0), # [4] sum_assured_norm
             1.0 if ec.get("premium_irregularities") else 0.0, # [5] premium_irregular
@@ -258,23 +263,39 @@ def _build_training_data() -> np.ndarray:
     rng = np.random.default_rng(42)
 
     # ── Clean claims (indices 0-799) ──────────────────────────────────────────
-    # Characteristic: old policy, high OCR, verified, no cross-agent flags
+    # Characteristic: old policy, high OCR, verified, no cross-agent flags.
+    # IMPORTANT: demographic/financial/document-count features are drawn from
+    # REALISTIC ranges (not near-zero). A genuine claim for a 62-year-old with a
+    # ₹20L policy and 4 documents must live in the dense "normal" region — the
+    # previous near-zero clean cluster made every real claim look anomalous.
     clean = rng.uniform(0.00, 0.12, (800, _N_FEATURES))
     # policy_age_norm [0] — old policies (0.5-1.0)
     clean[:, 0]  = rng.uniform(0.50, 1.00, 800)
     # early_flag [1] and very_early_flag [2] — no early claims
     clean[:, 1]  = np.zeros(800)
     clean[:, 2]  = np.zeros(800)
+    # sum_assured_norm [4] — realistic ₹3L–₹60L spread
+    clean[:, 4]  = rng.uniform(0.03, 0.60, 800)
+    # death_age_norm [6] — natural deaths skew older (age 35–92)
+    clean[:, 6]  = rng.uniform(0.35, 0.92, 800)
+    # young_death_flag [7] — clean claims are not young deaths
+    clean[:, 7]  = np.zeros(800)
     # avg_ocr [8] and min_ocr [9] — high confidence docs
     clean[:, 8]  = rng.uniform(0.82, 0.99, 800)
     clean[:, 9]  = rng.uniform(0.80, 0.99, 800)
     # low_ocr [10], very_low_ocr [11] — clear
     clean[:, 10] = np.zeros(800)
     clean[:, 11] = np.zeros(800)
+    # doc_count_norm [12] — a real dossier has 2–8 documents
+    clean[:, 12] = rng.uniform(0.20, 0.80, 800)
+    # insufficient_docs [13] — clean claims have a full dossier
+    clean[:, 13] = np.zeros(800)
     # hospital_verified [16], doctor_verified [17], fir_verified [18] — all pass
     clean[:, 16] = rng.uniform(0.90, 1.00, 800)
     clean[:, 17] = rng.uniform(0.90, 1.00, 800)
     clean[:, 18] = rng.uniform(0.90, 1.00, 800)
+    # geo_mismatch [19] — none
+    clean[:, 19] = np.zeros(800)
     # verification_confidence [20] — high
     clean[:, 20] = rng.uniform(0.80, 0.99, 800)
     # early_claim_risk_norm [21] — LOW = 0.10
@@ -285,6 +306,12 @@ def _build_training_data() -> np.ndarray:
     # ── Suspicious claims (indices 800-949) ───────────────────────────────────
     # Characteristic: 1-2 elevated signals but not full fraud
     susp = rng.uniform(0.05, 0.35, (150, _N_FEATURES))
+    # Realistic demographics/financials/doc-count (same population as clean —
+    # these dimensions must not by themselves separate suspicious from normal)
+    susp[:, 4]  = rng.uniform(0.03, 0.70, 150)   # sum assured
+    susp[:, 6]  = rng.uniform(0.30, 0.90, 150)   # age at death
+    susp[:, 12] = rng.uniform(0.15, 0.75, 150)   # doc count
+    susp[:, 13] = np.zeros(150)                  # docs present
     # Some have early policy (not all)
     early_mask = rng.random(150) < 0.5
     susp[early_mask, 0] = rng.uniform(0.05, 0.30, early_mask.sum())  # younger policy
@@ -302,6 +329,11 @@ def _build_training_data() -> np.ndarray:
     # Characteristic: very early policy + multiple verification failures +
     #                 tampered docs + cross-agent positive signals
     fraud = rng.uniform(0.00, 0.15, (50, _N_FEATURES))
+    # Realistic demographics — fraud is defined by the SIGNAL columns below,
+    # not by demographics. Financial motive skews sum assured higher.
+    fraud[:, 4]  = rng.uniform(0.20, 1.00, 50)   # elevated sum assured
+    fraud[:, 6]  = rng.uniform(0.20, 0.90, 50)   # any age at death
+    fraud[:, 12] = rng.uniform(0.10, 0.70, 50)   # doc count
     # Very early policy
     fraud[:, 0]  = rng.uniform(0.00, 0.15, 50)  # new policy
     fraud[:, 1]  = np.ones(50)                   # early_flag
@@ -345,10 +377,24 @@ _isolation_forest = IsolationForest(
 )
 _isolation_forest.fit(_training_data)
 
+# ── Calibrate the decision_function → anomaly mapping on the training data ────
+# IsolationForest.decision_function is HIGH for normal points and LOW/negative
+# for anomalies, but its absolute scale is model-specific. The old fixed
+# `0.5 - raw` mapping left a ~0.45 anomaly floor on perfectly clean claims,
+# silently adding ~0.18 fraud (40% weight) to EVERY claim. We instead anchor the
+# mapping on the two known training clusters so a typical clean claim maps to ~0
+# and a typical fraud claim maps to ~1.
+_df_train = _isolation_forest.decision_function(_training_data)
+_DF_CLEAN_REF = float(np.percentile(_df_train[:800], 20))    # low end of clean → anomaly 0
+_DF_FRAUD_REF = float(np.percentile(_df_train[950:], 80))    # high end of fraud → anomaly 1
+if _DF_CLEAN_REF <= _DF_FRAUD_REF:                            # degenerate guard
+    _DF_CLEAN_REF, _DF_FRAUD_REF = 0.10, -0.10
+_DF_SPAN = _DF_CLEAN_REF - _DF_FRAUD_REF
+
 logger.info(
-    "[Agent 2] Isolation Forest trained: %d samples, %d features",
-    len(_training_data),
-    _N_FEATURES,
+    "[Agent 2] Isolation Forest trained: %d samples, %d features "
+    "(anomaly calibration: clean_ref=%.4f fraud_ref=%.4f)",
+    len(_training_data), _N_FEATURES, _DF_CLEAN_REF, _DF_FRAUD_REF,
 )
 
 _extractor = _FeatureExtractor()
@@ -356,18 +402,17 @@ _extractor = _FeatureExtractor()
 
 def _compute_anomaly_score(features: np.ndarray) -> float:
     """
-    Maps IsolationForest.decision_function → [0, 1].
-    decision_function returns negative for anomalies.
-    Typical range: [-0.5, +0.5]
-    Map: -0.5 → 1.0 (maximum anomaly), +0.5 → 0.0 (perfectly normal)
+    Map IsolationForest.decision_function → [0, 1], calibrated on the training
+    clusters. raw >= clean_ref → 0.0 (normal); raw <= fraud_ref → 1.0 (anomalous).
+    A perfectly clean claim now scores ~0.0 instead of ~0.45.
     """
     try:
         raw = _isolation_forest.decision_function(features.reshape(1, -1))[0]
-        score = float(np.clip((0.5 - raw), 0.0, 1.0))
+        score = float(np.clip((_DF_CLEAN_REF - raw) / _DF_SPAN, 0.0, 1.0))
         return round(score, 4)
     except Exception as exc:
         logger.warning("[Agent 2] Anomaly score failed: %s", exc)
-        return 0.40   # neutral fallback — does not penalise clean claims
+        return 0.30   # neutral fallback — does not penalise clean claims
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

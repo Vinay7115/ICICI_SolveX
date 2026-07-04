@@ -53,14 +53,24 @@ class ExternalVerificationOutput(BaseAgentOutput):
     image_score: float = 1.0             # SHA-256 hash + ELA forensics + EXIF editing
     geo_score: float = 1.0               # PIN code region + LLM entity extraction
 
-    # ── Backward-compatible bool fields (derived from float scores) ──────────
-    # True if score >= 0.70 (passes), False if below threshold (fails)
-    hospital_verified: bool = True
-    doctor_verified: bool = True
-    fir_verified: bool = True
-    geo_location_match: bool = True
+    # ── Tri-state verification fields (derived from float scores) ────────────
+    # True  = actively verified against real data (score passed threshold)
+    # False = a genuine problem was detected (invalid format, high frequency,
+    #         real credibility/location mismatch)
+    # None  = insufficient data to assess (field/document absent, verifier
+    #         dependency unavailable). None must be treated as NEUTRAL by every
+    #         downstream consumer — never as a fraud signal.
+    hospital_verified: Optional[bool] = True
+    doctor_verified: Optional[bool] = True
+    fir_verified: Optional[bool] = True
+    geo_location_match: Optional[bool] = True
     image_manipulation_detected: bool = False   # True if image_score < 0.70
     metadata_tampered: bool = False             # True if metadata_score < 0.80
+
+    # ── Evidence coverage of the six verification areas ──────────────────────
+    # How many areas had enough data to actually be assessed (0.0–1.0).
+    assessed_area_count: int = 0
+    total_area_count: int = 6
 
     # ── Aggregate ────────────────────────────────────────────────────────────
     verification_confidence: float = 0.0        # weighted combination of all 6 scores
@@ -183,6 +193,10 @@ class FraudIntelligencePackage:
     graph_analysis: Optional[Any] = None
     final_recommendation: str = "PENDING"
     escalation_required: bool = False
+    # ── Evidence sufficiency (drives INSUFFICIENT_EVIDENCE gating) ────────────
+    evidence_coverage: float = 1.0            # 0.0–1.0 fraction of required evidence present
+    missing_evidence: List[str] = field(default_factory=list)
+    assessment_confidence: str = "HIGH"       # HIGH | MEDIUM | LOW — confidence in the verdict
     pipeline_duration_ms: Optional[float] = None
     created_at: str = field(default_factory=_now)
 
