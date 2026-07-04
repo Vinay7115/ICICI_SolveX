@@ -639,11 +639,6 @@ def _select_checkbox_section_page_numbers(
             if len(selected) >= max_images:
                 return selected[:max_images]
 
-    for page_number in sorted(available_page_numbers):
-        if page_number not in selected:
-            selected.append(page_number)
-        if len(selected) >= max_images:
-            break
     return selected[:max_images]
 
 
@@ -1044,6 +1039,44 @@ for i in range(1, 6):
 
 hf_key_index = 0
 hf_key_lock = threading.Lock()
+
+# Groq API Setup
+groq_keys = []
+for i in range(1, 10):
+    k = os.getenv(f"GROQ_API_KEY_{i}")
+    if k and k.strip():
+        groq_keys.append(k.strip())
+
+groq_key_index = 0
+groq_key_lock = threading.Lock()
+
+def get_next_groq_key():
+    global groq_key_index
+    if not groq_keys:
+        return os.getenv("GROQ_API_KEY_1") or os.getenv("GROQ_API_KEY")
+    with groq_key_lock:
+        key = groq_keys[groq_key_index]
+        groq_key_index = (groq_key_index + 1) % len(groq_keys)
+        return key
+
+# Gemini API Setup
+gemini_keys = []
+for i in range(1, 10):
+    k = os.getenv(f"GEMINI_API_KEY_{i}")
+    if k and k.strip():
+        gemini_keys.append(k.strip())
+
+gemini_key_index = 0
+gemini_key_lock = threading.Lock()
+
+def get_next_gemini_key():
+    global gemini_key_index
+    if not gemini_keys:
+        return os.getenv("GEMINI_API_KEY_1") or os.getenv("GEMINI_API_KEY")
+    with gemini_key_lock:
+        key = gemini_keys[gemini_key_index]
+        gemini_key_index = (gemini_key_index + 1) % len(gemini_keys)
+        return key
 
 def parse_bool_env(name: str, default: bool = False) -> bool:
     value = os.getenv(name)
@@ -1774,182 +1807,6 @@ def run_ocr_with_fallback(image: Image.Image, primary_engine: str = "rapidocr") 
                 )
         raise
 
-def get_nanonets_ocr_key() -> Optional[str]:
-    for key_name in ("NANO_OCR_APIKEY", "NANONETS_API_KEY", "NANONETS_OCR_API_KEY"):
-        value = os.getenv(key_name)
-        if value and value.strip():
-            return value.strip().strip('"').strip("'")
-    return None
-
-def extract_nanonets_markdown(response_json: Dict[str, Any]) -> Tuple[str, Dict[str, Any], Optional[float]]:
-    result = response_json.get("result") or {}
-    markdown = result.get("markdown") if isinstance(result, dict) else None
-    metadata: Dict[str, Any] = {}
-    content = ""
-    if isinstance(markdown, dict):
-        content = str(markdown.get("content") or "")
-        metadata = markdown.get("metadata") or {}
-    elif isinstance(markdown, str):
-        content = markdown
-
-    if not content and isinstance(result, dict):
-        json_result = result.get("json")
-        if isinstance(json_result, dict):
-            metadata = json_result.get("metadata") or metadata
-            json_content = json_result.get("content")
-            if isinstance(json_content, str):
-                content = json_content
-            elif json_content is not None:
-                content = json.dumps(json_content, ensure_ascii=False)
-
-    confidence = None
-    for candidate in (
-        metadata.get("confidence_score") if isinstance(metadata, dict) else None,
-        response_json.get("confidence_score"),
-    ):
-        if candidate is None:
-            continue
-        if isinstance(candidate, (int, float)):
-            confidence = float(candidate)
-            break
-        if isinstance(candidate, dict):
-            values = []
-            for value in candidate.values():
-                try:
-                    values.append(float(value))
-                except Exception:
-                    pass
-            if values:
-                confidence = sum(values) / len(values)
-                break
-    return content.strip(), metadata, confidence
-
-def build_ocr_page_from_text(
-    raw_text: str,
-    confidence: Optional[float],
-    processing_ms: int,
-    page_number: int = 1,
-    metadata: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    confidence_value = round(float(confidence if confidence is not None else 95.0), 2)
-    confidence_value = max(0.0, min(confidence_value, 100.0))
-    tokens = re.findall(r"\S+", raw_text or "")
-    words = []
-    total_conf = 0.0
-    text_conf = 0.0
-    num_conf = 0.0
-    text_count = 0
-    num_count = 0
-    for token in tokens:
-        cleaned = token.strip(".,;:?!()[]{}*\"'")
-        if not cleaned:
-            continue
-        is_num = is_numeric_word(cleaned)
-        words.append({
-            "text": token,
-            "confidence": confidence_value,
-            "is_numeric": is_num,
-        })
-        total_conf += confidence_value
-        if is_num:
-            num_conf += confidence_value
-            num_count += 1
-        else:
-            text_conf += confidence_value
-            text_count += 1
-    total_count = len(words)
-    return {
-        "raw_text": raw_text or "",
-        "words": words,
-        "qr_codes": [],
-        "page_number": page_number,
-        "ocr_engine_used": "nanonets",
-        "nanonets_metadata": metadata or {},
-        "metrics": {
-            "overall_confidence": round(total_conf / total_count, 2) if total_count > 0 else 0.0,
-            "text_confidence": round(text_conf / text_count, 2) if text_count > 0 else 0.0,
-            "number_confidence": round(num_conf / num_count, 2) if num_count > 0 else 0.0,
-            "word_count": total_count,
-            "text_count": text_count,
-            "number_count": num_count,
-            "processing_time_ms": processing_ms,
-        },
-    }
-
-def process_nanonets_claim_form_ocr(
-    file_bytes: bytes,
-    filename: str,
-    request_id: str,
-) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    api_key = get_nanonets_ocr_key()
-    if not api_key:
-        raise RuntimeError("Nanonets API key is not configured. Set NANO_OCR_APIKEY.")
-
-    endpoint = os.getenv(
-        "NANONETS_OCR_ENDPOINT",
-        "https://extraction-api.nanonets.com/api/v1/extract/sync",
-    ).strip()
-    output_format = os.getenv("NANONETS_OCR_OUTPUT_FORMAT", "markdown").strip() or "markdown"
-    timeout_s = max(5.0, parse_float_env("NANONETS_OCR_TIMEOUT_S", 90.0))
-    include_metadata = os.getenv("NANONETS_OCR_INCLUDE_METADATA", "confidence_score").strip()
-    custom_instructions = os.getenv(
-        "NANONETS_CLAIM_FORM_CUSTOM_INSTRUCTIONS",
-        "Extract all visible text from this insurance claim form. Preserve labels, checkbox selections, tables, "
-        "section headings, handwritten text where readable, dates, names, policy numbers, phone numbers, bank "
-        "details, signatures text, and declarations. Do not summarize.",
-    ).strip()
-    mime_type = "application/pdf" if filename.lower().endswith(".pdf") or file_bytes.startswith(b"%PDF") else "application/octet-stream"
-    data = {
-        "output_format": output_format,
-    }
-    if include_metadata:
-        data["include_metadata"] = include_metadata
-    if custom_instructions:
-        data["custom_instructions"] = custom_instructions
-        data["prompt_mode"] = os.getenv("NANONETS_OCR_PROMPT_MODE", "append").strip() or "append"
-
-    started_at = time.time()
-    print(f"[NANONETS OCR START] req={request_id} doc=CLAIMANT_STATEMENT_FORM file={filename}")
-    with httpx.Client(timeout=timeout_s) as client:
-        response = client.post(
-            endpoint,
-            headers={"Authorization": f"Bearer {api_key}"},
-            data=data,
-            files={"file": (filename, file_bytes, mime_type)},
-        )
-    processing_ms = int((time.time() - started_at) * 1000)
-    try:
-        response_json = response.json()
-    except Exception as exc:
-        raise RuntimeError(f"Nanonets returned non-JSON response status={response.status_code}") from exc
-    if response.status_code >= 400 or response_json.get("success") is False:
-        message = response_json.get("message") or response_json.get("error") or response.text[:300]
-        raise RuntimeError(f"Nanonets OCR failed status={response.status_code}: {message}")
-
-    markdown_text, metadata, confidence = extract_nanonets_markdown(response_json)
-    if not markdown_text:
-        raise RuntimeError("Nanonets OCR returned empty content.")
-
-    page = build_ocr_page_from_text(
-        raw_text=markdown_text,
-        confidence=confidence,
-        processing_ms=processing_ms,
-        metadata=metadata,
-    )
-    page["nanonets_record_id"] = response_json.get("record_id")
-    page["nanonets_processing_time"] = response_json.get("processing_time")
-    print(
-        f"[NANONETS OCR DONE] req={request_id} record_id={response_json.get('record_id')} "
-        f"words={page.get('metrics', {}).get('word_count', 0)} ms={processing_ms}"
-    )
-    return [page], {
-        "nanonets_record_id": response_json.get("record_id"),
-        "nanonets_status": response_json.get("status"),
-        "nanonets_processing_time": response_json.get("processing_time"),
-        "nanonets_output_format": output_format,
-        "nanonets_endpoint": endpoint,
-    }
-
 def process_document_ocr_only(
     file_bytes: bytes,
     filename: str,
@@ -1968,29 +1825,6 @@ def process_document_ocr_only(
     capture_max_pages = max(1, min(parse_int_env("CHECKBOX_CAPTURE_MAX_PAGES", 3), 10))
 
     try:
-        if doc_type == "CLAIMANT_STATEMENT_FORM" and parse_bool_env("NANONETS_CLAIM_FORM_OCR_ENABLED", True):
-            try:
-                pages_result, ocr_provider_metadata = process_nanonets_claim_form_ocr(
-                    file_bytes=file_bytes,
-                    filename=filename,
-                    request_id=request_id,
-                )
-            except Exception as nanonets_exc:
-                fallback_enabled = parse_bool_env("NANONETS_CLAIM_FORM_FALLBACK_LOCAL", True)
-                print(
-                    f"[NANONETS OCR ERROR] req={request_id} fallback_local={fallback_enabled} "
-                    f"error={nanonets_exc}"
-                )
-                if not fallback_enabled:
-                    raise HTTPException(
-                        status_code=502,
-                        detail=f"Nanonets claim form OCR failed: {nanonets_exc}",
-                    )
-                ocr_provider_metadata = {
-                    "nanonets_error": str(nanonets_exc),
-                    "nanonets_fallback_local": True,
-                }
-            if pages_result and capture_section_images:
                 try:
                     if filename.lower().endswith(".pdf") or file_bytes.startswith(b"%PDF"):
                         if HAS_PYMUPDF:
@@ -2555,39 +2389,57 @@ def run_json_extraction_from_pages(
         if doc_type in ["IDENTITY_PROOF", "ADDRESS_PROOF"] and schema_key_override is None:
             schema_key = "GENERIC_IDENTITY"
 
-        hf_enabled = parse_bool_env("ENABLE_HUGGINGFACE", False)
-        hf_api_key = get_next_hf_key() if hf_enabled else None
-        is_huggingface = bool(hf_api_key)
-        openai_api_key = os.getenv("OPENAI_API_KEY")
-        api_key = hf_api_key or openai_api_key
+        is_checkbox_call = bool(input_image_data_urls)
         supports_response_format = False
 
-        if not api_key:
-            print(f"[LLM ROUTER] req={request_id} provider=none (no API key configured)")
-            return {
-                "success": True,
-                "doc_type": resolved_doc_type,
-                "extracted_data": None,
-                "llm_provider": None,
-                "llm_model": None,
-                "llm_fallback_used": False,
-                "llm_fallback_reason": None,
-                "llm_metrics": {},
-            }
-        if is_huggingface:
-            llm_provider = "huggingface"
-            llm_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
+        if is_checkbox_call:
+            api_key = get_next_gemini_key()
+            if not api_key:
+                print(f"[LLM ROUTER] req={request_id} provider=none (no Gemini API key configured for checkbox extraction)")
+                return {
+                    "success": True,
+                    "doc_type": resolved_doc_type,
+                    "extracted_data": None,
+                    "llm_provider": None,
+                    "llm_model": None,
+                    "llm_fallback_used": False,
+                    "llm_fallback_reason": "gemini_api_key_missing",
+                    "llm_metrics": {},
+                }
+            llm_provider = "gemini"
+            llm_model = os.getenv("GEMINI_MODEL_EXTRACT", "gemini-2.5-flash")
             client = OpenAI(
-                base_url="https://router.huggingface.co/v1",
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
                 api_key=api_key,
                 timeout=llm_request_timeout_s,
                 max_retries=0,
             )
-        else:
-            llm_provider = "openai"
-            llm_model = os.getenv("OPENAI_MODEL", "gpt-4o")
-            client = OpenAI(api_key=api_key, timeout=llm_request_timeout_s, max_retries=0)
             supports_response_format = True
+            is_huggingface = False
+        else:
+            api_key = get_next_groq_key()
+            if not api_key:
+                print(f"[LLM ROUTER] req={request_id} provider=none (no Groq API key configured for text extraction)")
+                return {
+                    "success": True,
+                    "doc_type": resolved_doc_type,
+                    "extracted_data": None,
+                    "llm_provider": None,
+                    "llm_model": None,
+                    "llm_fallback_used": False,
+                    "llm_fallback_reason": "groq_api_key_missing",
+                    "llm_metrics": {},
+                }
+            llm_provider = "groq"
+            llm_model = os.getenv("GROQ_MODEL_EXTRACT", "llama-3.1-8b-instant")
+            client = OpenAI(
+                base_url="https://api.groq.com/openai/v1",
+                api_key=api_key,
+                timeout=llm_request_timeout_s,
+                max_retries=0,
+            )
+            supports_response_format = True
+            is_huggingface = False
 
         print(
             f"[LLM DECISION] req={request_id} provider={llm_provider} "
@@ -2635,7 +2487,7 @@ def run_json_extraction_from_pages(
             else:
                 try:
                     class_prompt = CLASSIFIER_PROMPT_TEMPLATE.format(OCR_TEXT=clean_text[:4000])
-                    class_model = llm_model if is_huggingface else os.getenv("OPENAI_CLASSIFIER_MODEL", "gpt-4o-mini")
+                    class_model = llm_model if is_huggingface else os.getenv("GROQ_CLASSIFIER_MODEL", "llama-3.1-8b-instant")
                     class_kwargs = {
                         "model": class_model,
                         "messages": [{"role": "user", "content": class_prompt}],
@@ -3123,10 +2975,15 @@ def run_json_extraction_from_pages(
             conf_text,
         )
 
-        fallback_model = os.getenv("FALLBACK_OPENAI_MODEL", "gpt-4o")
-        fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_OPENAI", True) and (
-            llm_provider == "huggingface" or (llm_provider == "openai" and fallback_model != llm_model)
-        )
+        is_checkbox_call = bool(input_image_data_urls)
+        if is_checkbox_call:
+            fallback_model = os.getenv("FALLBACK_GEMINI_MODEL", "gemini-2.5-flash")
+            fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_GEMINI", True)
+        else:
+            fallback_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
+            fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_HUGGINGFACE", True) and (
+                llm_provider == "groq"
+            )
 
         def build_completion_kwargs(
             prompt_text: str,
@@ -3177,7 +3034,7 @@ def run_json_extraction_from_pages(
             except Exception:
                 return None, None, "parse_error"
 
-        def try_openai_fallback(
+        def try_cloud_fallback(
             reason: str,
             fallback_prompt: Optional[str] = None,
             fallback_image_data_urls: Optional[List[str]] = None,
@@ -3186,16 +3043,42 @@ def run_json_extraction_from_pages(
             mutate_state: bool = True,
         ):
             nonlocal fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason
-            fallback_key = os.getenv("OPENAI_API_KEY")
-            if not fallback_key:
-                if mutate_state:
-                    llm_fallback_reason = "cloud_fallback_no_api_key"
-                return None, None
-            fallback_client = OpenAI(api_key=fallback_key, timeout=llm_request_timeout_s, max_retries=0)
+            
+            if is_checkbox_call:
+                fallback_key = get_next_gemini_key()
+                if not fallback_key:
+                    if mutate_state:
+                        llm_fallback_reason = "cloud_fallback_no_api_key"
+                    return None, None
+                fallback_client = OpenAI(
+                    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                    api_key=fallback_key,
+                    timeout=llm_request_timeout_s,
+                    max_retries=0,
+                )
+                fb_provider = "gemini"
+                fb_model = fallback_model
+                fb_supports_json = True
+            else:
+                fallback_key = get_next_hf_key()
+                if not fallback_key:
+                    if mutate_state:
+                        llm_fallback_reason = "cloud_fallback_no_api_key"
+                    return None, None
+                fallback_client = OpenAI(
+                    base_url="https://router.huggingface.co/v1",
+                    api_key=fallback_key,
+                    timeout=llm_request_timeout_s,
+                    max_retries=0,
+                )
+                fb_provider = "huggingface"
+                fb_model = fallback_model
+                fb_supports_json = False
+
             fallback_kwargs = build_completion_kwargs(
                 fallback_prompt or prompt,
-                fallback_model,
-                True,
+                fb_model,
+                fb_supports_json,
                 image_data_urls=fallback_image_data_urls,
             )
             try:
@@ -3204,24 +3087,24 @@ def run_json_extraction_from_pages(
                     fallback_client,
                     fallback_kwargs,
                     stage,
-                    provider_override="openai",
+                    provider_override=fb_provider,
                 )
                 fallback_duration_ms = int((time.time() - fallback_start) * 1000)
                 with fallback_state_lock:
                     fallback_extraction_ms = (fallback_extraction_ms or 0) + fallback_duration_ms
                 fallback_data, fallback_validation, parse_error = parse_payload(
                     fallback_resp.choices[0].message.content,
-                    "openai",
+                    fb_provider,
                     run_validation=run_validation,
                 )
                 if fallback_data is not None:
                     if mutate_state:
                         with fallback_state_lock:
-                            llm_provider = "openai"
-                            llm_model = fallback_model
+                            llm_provider = fb_provider
+                            llm_model = fb_model
                             llm_fallback_used = True
                             llm_fallback_reason = reason
-                    print(f"[LLM FALLBACK] req={request_id} provider=openai model={fallback_model} reason={reason}")
+                    print(f"[LLM FALLBACK] req={request_id} provider={fb_provider} model={fb_model} reason={reason}")
                     return fallback_data, None
                 if fallback_validation is not None:
                     if mutate_state:
@@ -3286,7 +3169,7 @@ def run_json_extraction_from_pages(
                         "fallback": False,
                     }
                 if fallback_enabled:
-                    fallback_data, fallback_validation = try_openai_fallback(
+                    fallback_data, fallback_validation = try_cloud_fallback(
                         f"chunk_{chunk.get('index')}_{parse_error or 'invalid'}",
                         fallback_prompt=chunk_prompt,
                         fallback_image_data_urls=None,
@@ -3309,7 +3192,7 @@ def run_json_extraction_from_pages(
                 raise ValueError(f"chunk parse failed: {parse_error or 'unknown'}")
             except Exception as primary_exc:
                 if fallback_enabled and not fallback_attempted:
-                    fallback_data, fallback_validation = try_openai_fallback(
+                    fallback_data, fallback_validation = try_cloud_fallback(
                         f"chunk_{chunk.get('index')}_primary_error",
                         fallback_prompt=chunk_prompt,
                         fallback_image_data_urls=None,
@@ -3410,7 +3293,7 @@ def run_json_extraction_from_pages(
             except Exception:
                 extraction_ms = int((time.time() - extraction_started_at) * 1000)
                 if fallback_enabled:
-                    extracted_data, fallback_validation_result = try_openai_fallback(
+                    extracted_data, fallback_validation_result = try_cloud_fallback(
                         "primary_extraction_error",
                         fallback_image_data_urls=input_image_data_urls,
                     )
@@ -3431,7 +3314,7 @@ def run_json_extraction_from_pages(
                 provider_name = "huggingface" if is_huggingface else "openai"
                 extracted_data, validation_result, parse_error = parse_payload(response_text, provider_name)
                 if validation_result is not None and fallback_enabled:
-                    fallback_data, fallback_validation_result = try_openai_fallback(
+                    fallback_data, fallback_validation_result = try_cloud_fallback(
                         "primary_validation_failed",
                         fallback_image_data_urls=input_image_data_urls,
                     )
@@ -3440,7 +3323,7 @@ def run_json_extraction_from_pages(
                     elif fallback_validation_result:
                         return {"success": False, **fallback_validation_result}
                 elif parse_error and fallback_enabled:
-                    fallback_data, fallback_validation_result = try_openai_fallback(
+                    fallback_data, fallback_validation_result = try_cloud_fallback(
                         f"primary_{parse_error}",
                         fallback_image_data_urls=input_image_data_urls,
                     )
@@ -5095,34 +4978,6 @@ def run_claims_ocr(
                     detail=f"Unsupported MIME type '{file.content_type}' for extension '{file_extension}'.",
                 )
 
-    if doc_type == "CLAIMANT_STATEMENT_FORM" and parse_bool_env("NANONETS_CLAIM_FORM_OCR_ENABLED", True):
-        ocr_result = process_document_ocr_only(
-            file_bytes=file_bytes,
-            filename=filename,
-            doc_type=doc_type,
-            request_id=request_id,
-        )
-        if not extract_json:
-            return JSONResponse(ocr_result)
-        extraction_result = run_json_extraction_from_pages(
-            doc_type=doc_type,
-            pages_result=ocr_result.get("pages", []),
-            filename=filename,
-            request_id=request_id,
-        )
-        merged_result = {
-            **ocr_result,
-            **extraction_result,
-            "pages": ocr_result.get("pages", []),
-            "global_metrics": ocr_result.get("global_metrics", {}),
-            "pipeline_metrics": {
-                **(ocr_result.get("pipeline_metrics") or {}),
-                **(extraction_result.get("pipeline_metrics") or {}),
-                "total_request_ms": int((time.time() - request_started_at) * 1000),
-            },
-        }
-        return JSONResponse(merged_result)
-
     pages_result = []
     pdf_parallel_threshold_pages = max(1, parse_int_env("PDF_PARALLEL_THRESHOLD_PAGES", 1))
     default_pdf_workers = min(4, os.cpu_count() or 2)
@@ -5397,30 +5252,23 @@ def run_claims_ocr(
         supports_response_format = False
         api_key = None
 
-        hf_enabled = parse_bool_env("ENABLE_HUGGINGFACE", False)
-        hf_api_key = get_next_hf_key() if hf_enabled else None
-        is_huggingface = bool(hf_api_key)
-        openai_api_key = os.getenv("OPENAI_API_KEY")
-        api_key = hf_api_key or openai_api_key
+        # For text extraction, Groq is primary
+        api_key = get_next_groq_key()
+        is_huggingface = False
         if not api_key:
             print("[LLM ROUTER] provider=none (no API key configured)")
-            print("Skipping LLM extraction: HF_API_KEY or OPENAI_API_KEY is not set.")
+            print("Skipping LLM extraction: GROQ_API_KEY is not set.")
             api_key = None
-        elif is_huggingface:
-            llm_provider = "huggingface"
-            llm_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
-            print(f"[LLM ROUTER] provider=huggingface timeout_s={llm_request_timeout_s} retries={llm_retry_count}")
+        else:
+            llm_provider = "groq"
+            llm_model = os.getenv("GROQ_MODEL_EXTRACT", "llama-3.1-8b-instant")
+            print(f"[LLM ROUTER] provider=groq timeout_s={llm_request_timeout_s} retries={llm_retry_count}")
             client = OpenAI(
-                base_url="https://router.huggingface.co/v1",
+                base_url="https://api.groq.com/openai/v1",
                 api_key=api_key,
                 timeout=llm_request_timeout_s,
                 max_retries=0,
             )
-        else:
-            llm_provider = "openai"
-            llm_model = os.getenv("OPENAI_MODEL", "gpt-4o")
-            print(f"[LLM ROUTER] provider=openai timeout_s={llm_request_timeout_s} retries={llm_retry_count}")
-            client = OpenAI(api_key=api_key, timeout=llm_request_timeout_s, max_retries=0)
             supports_response_format = True
         print(f"[LLM DECISION] provider={llm_provider or 'none'} model={llm_model or 'none'} schema_key={schema_key or 'none'}")
 
@@ -5591,13 +5439,13 @@ def run_claims_ocr(
                 }
                 if supports_response_format:
                     kwargs["response_format"] = {"type": "json_object"}
-                openai_fallback_key = os.getenv("OPENAI_API_KEY")
-                fallback_model = os.getenv("FALLBACK_OPENAI_MODEL", "gpt-4o")
-                cloud_fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_OPENAI", True)
-                fallback_enabled = cloud_fallback_enabled and (
-                    llm_provider == "huggingface"
-                    or (llm_provider == "openai" and fallback_model != llm_model)
+                
+                # Text fallback goes to Hugging Face
+                fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_HUGGINGFACE", True) and (
+                    llm_provider == "groq"
                 )
+                hf_fallback_key = get_next_hf_key()
+                fallback_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
                 parallel_json_extraction = parse_bool_env("PARALLEL_JSON_EXTRACTION", False)
                 parallel_json_enabled = parallel_json_extraction
 
@@ -5632,13 +5480,14 @@ def run_claims_ocr(
 
                 def try_cloud_fallback(reason: str):
                     nonlocal fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason
-                    if not openai_fallback_key:
+                    if not hf_fallback_key:
                         llm_fallback_reason = "cloud_fallback_no_api_key"
                         return None, None
 
                     try:
                         fallback_client = OpenAI(
-                            api_key=openai_fallback_key,
+                            base_url="https://router.huggingface.co/v1",
+                            api_key=hf_fallback_key,
                             timeout=llm_request_timeout_s,
                             max_retries=0,
                         )
@@ -5649,7 +5498,6 @@ def run_claims_ocr(
                                 {"role": "user", "content": prompt},
                             ],
                             "temperature": 0.0,
-                            "response_format": {"type": "json_object"},
                         }
 
                         fallback_start = time.time()
@@ -5657,7 +5505,7 @@ def run_claims_ocr(
                             fallback_client,
                             fallback_kwargs,
                             "fallback_extraction",
-                            provider_override="openai",
+                            provider_override="huggingface",
                         )
                         fallback_extraction_ms = int((time.time() - fallback_start) * 1000)
                         fallback_text = fallback_response.choices[0].message.content
@@ -5673,14 +5521,14 @@ def run_claims_ocr(
                             llm_fallback_reason = "cloud_fallback_validation_failed"
                             return None, fallback_validation_result
 
-                        llm_provider = "openai"
+                        llm_provider = "huggingface"
                         llm_model = fallback_model
                         llm_fallback_used = True
                         llm_fallback_reason = reason
-                        print(f"[LLM FALLBACK] provider=openai model={fallback_model} reason={reason}")
+                        print(f"[LLM FALLBACK] provider=huggingface model={fallback_model} reason={reason}")
                         return fallback_data, None
                     except Exception as fallback_exc:
-                        print(f"OpenAI fallback extraction failed: {fallback_exc}")
+                        print(f"HuggingFace fallback extraction failed: {fallback_exc}")
                         llm_fallback_reason = "cloud_fallback_error"
                         return None, None
 
@@ -5704,13 +5552,14 @@ def run_claims_ocr(
 
                 def run_parallel_hedged_extraction():
                     nonlocal extraction_ms, fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason, parallel_json_used
-                    if not (parallel_json_extraction and fallback_enabled and openai_fallback_key):
+                    if not (parallel_json_extraction and fallback_enabled and hf_fallback_key):
                         return None, None, None
 
                     parallel_json_used = True
-                    print("[LLM PARALLEL] providers=huggingface+openai mode=hedged")
+                    print("[LLM PARALLEL] providers=groq+huggingface mode=hedged")
                     fallback_client = OpenAI(
-                        api_key=openai_fallback_key,
+                        base_url="https://router.huggingface.co/v1",
+                        api_key=hf_fallback_key,
                         timeout=llm_request_timeout_s,
                         max_retries=0,
                     )
@@ -5721,15 +5570,14 @@ def run_claims_ocr(
                             {"role": "user", "content": prompt},
                         ],
                         "temperature": 0.0,
-                        "response_format": {"type": "json_object"},
                     }
 
                     executor = ThreadPoolExecutor(max_workers=2)
                     start_hf = time.time()
                     start_openai = time.time()
                     futures = {
-                        executor.submit(call_llm_with_retry, client, kwargs, "extraction_parallel", "huggingface"): ("huggingface", llm_model, start_hf),
-                        executor.submit(call_llm_with_retry, fallback_client, fallback_kwargs, "extraction_parallel", "openai"): ("openai", fallback_model, start_openai),
+                        executor.submit(call_llm_with_retry, client, kwargs, "extraction_parallel", "groq"): ("groq", llm_model, start_hf),
+                        executor.submit(call_llm_with_retry, fallback_client, fallback_kwargs, "extraction_parallel", "huggingface"): ("huggingface", fallback_model, start_openai),
                     }
                     first_validation_failure = None
                     saw_invalid_json = False
@@ -5754,12 +5602,12 @@ def run_claims_ocr(
 
                             candidate_data, validation_failure, parse_error = parse_candidate_payload(response_text, provider_name)
                             if candidate_data is not None:
-                                if provider_name == "openai":
-                                    llm_provider = "openai"
+                                if provider_name == "huggingface":
+                                    llm_provider = "huggingface"
                                     llm_model = model_name
                                     llm_fallback_used = True
                                     llm_fallback_reason = "parallel_hedged_winner"
-                                    print(f"[LLM FALLBACK] provider=openai model={model_name} reason=parallel_hedged_winner")
+                                    print(f"[LLM FALLBACK] provider=huggingface model={model_name} reason=parallel_hedged_winner")
                                 return candidate_data, None, None
 
                             if validation_failure is not None and first_validation_failure is None:
@@ -5780,7 +5628,7 @@ def run_claims_ocr(
                 response_text = None
                 fallback_validation_result = None
                 parallel_failure_reason = None
-                hedged_parallel_active = parallel_json_extraction and fallback_enabled and bool(openai_fallback_key)
+                hedged_parallel_active = parallel_json_extraction and fallback_enabled and bool(hf_fallback_key)
 
                 if hedged_parallel_active:
                     extracted_data, fallback_validation_result, parallel_failure_reason = run_parallel_hedged_extraction()
