@@ -30,10 +30,10 @@ class LLMService:
 
     def _get_fallback_llm(self, temperature=0.0):
         default_keys = (
-            "AIzaSyDHmimD9batMvi6MO0PAX97Z07ZIzxDEwY,"
-            "AIzaSyBm7VobIoL_jDr6KssRFH4pYQpB3iXM-Cw,"
-            "AIzaSyB3P5UaoHuIvj4l2jlTT7znBrMqYaisLbk,"
-            "AIzaSyAER07MKzCk-_sn5T7EalArNb4Nofl6Prw"
+            "gemini api key,"
+            "gemini api key,"
+            "gemini api key,"
+            "gemini api key"
         )
         keys_str = os.environ.get("GEMINI_API_KEYS", os.environ.get("GEMINI_API_KEY", default_keys))
         keys = [k.strip() for k in keys_str.split(",") if k.strip()]
