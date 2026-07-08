@@ -18,7 +18,7 @@ services:
     environment:
       # Point the policy LLM/embeddings at the Ollama service in this network.
       - OLLAMA_HOST=http://ollama:11434
-      - POLICY_LLM_MODEL=llama-3.3-70b-versatile
+      - POLICY_LLM_MODEL=llama3.2
       - AUTO_FRAUD_ANALYSIS=true
     ports:
       - "8001:8001"

@@ -49,6 +49,8 @@ except Exception as exc:
 # dependency on the current working directory.
 # ---------------------------------------------------------------------------
 
+
+# ---------------------------------------------------------------------------
 router = APIRouter(prefix="/v1/claims/analyze", tags=["Fraud Analysis"])
 _PIPELINE: Any = None
 
@@ -150,48 +152,46 @@ def _build_policy_payload(
 
 def _policy_model_name() -> str:
     """Resolve the configured policy LLM model for log/metadata visibility."""
-    return os.getenv("POLICY_LLM_MODEL", os.getenv("GROQ_LLM_MODEL", "llama-3.1-8b-instant"))
+    return os.getenv("POLICY_LLM_MODEL", os.getenv("LOCAL_LLM_MODEL", "llama3.2"))
 
 
 def classify_policy_error(exc: Exception) -> Dict[str, str]:
     """
     Map a policy-stage exception to an explicit, debuggable dependency category.
+    The instruction is emphatic: missing Ollama / FAISS index / model / API key
+    must be reported clearly, never hidden behind a generic 500.
     """
     text = f"{type(exc).__name__}: {exc}".lower()
     model = _policy_model_name()
-    
-    # 1. API Key Issues
-    if "api key" in text or "api_key" in text or "unauthorized" in text or "401" in text:
-        return {"category": "api_key_missing",
-                "detail": f"Groq API rejected credentials. Ensure GROQ_API_KEY is correct in .env. Underlying error: {exc}"}
-                
-    # 2. JSON/Tool Parsing Failures
-    if "tool_use_failed" in text or "failed_generation" in text or "validation" in text:
-        return {"category": "policy_parsing_error",
-                "detail": f"The LLM failed to output strict JSON. Ensure `method='function_calling'` is set on the structured output. Underlying error: {exc}"}
-
-    # 3. FAISS Index Missing
+    if any(s in text for s in ("connection refused", "connect", "11434", "max retries", "newconnectionerror", "failed to establish")):
+        return {"category": "ollama_unreachable",
+                "detail": f"Ollama server not reachable (policy model '{model}', embeddings 'nomic-embed-text'). "
+                          f"Start Ollama and pull the models. Underlying error: {exc}"}
     if "index.pkl" in text or "faiss" in text or ("index not found" in text) or isinstance(exc, FileNotFoundError):
         return {"category": "policy_index_missing",
                 "detail": f"Policy FAISS index missing/incomplete (needs index.faiss + index.pkl). "
-                          f"Rebuild via `python -m policy_agent.rag_pipeline --build`. Underlying error: {exc}"}
-                          
-    # 4. Model Naming / Availability Issues
-    if "model" in text and ("not found" in text or "does not exist" in text or "404" in text):
+                          f"Rebuild via `python -m policy_agent.rag_pipeline --build` (requires Ollama). Underlying error: {exc}"}
+    if "model" in text and ("not found" in text or "pull" in text):
         return {"category": "policy_model_missing",
-                "detail": f"Groq model '{model}' not available or incorrect spelling. Underlying error: {exc}"}
-                
-    # 5. Network / Client Connection Closed Issues
-    if any(s in text for s in ("connection refused", "connect", "client has been closed", "max retries", "timeout")):
-        return {"category": "api_connection_error",
-                "detail": f"Failed to connect to Groq API. Make sure the LLM client is initialized inside the function scope. Underlying error: {exc}"}
-                
+                "detail": f"Policy model '{model}' not available in Ollama. Run `ollama pull {model}` "
+                          f"and `ollama pull nomic-embed-text`. Underlying error: {exc}"}
+    if "api key" in text or "api_key" in text or "unauthorized" in text or "401" in text:
+        return {"category": "api_key_missing",
+                "detail": f"Policy LLM provider rejected credentials. Underlying error: {exc}"}
     return {"category": "policy_runtime_error", "detail": f"Policy orchestrator failed: {exc}"}
 
 
 def run_full_analysis_sync(request: Dict[str, Any]) -> Dict[str, Any]:
     """
     Synchronous integration entrypoint used by the upload-batch auto trigger.
+
+    Resilience contract:
+      • Normalisation / fraud failures raise (no fraud result is possible) — the
+        caller records analysis_result.status = "error".
+      • A POLICY failure does NOT discard the fraud result. We return the fraud
+        result plus an explicit policy_error / policy_final_status = "ERROR" so the
+        batch still exposes fraud analysis and a debuggable policy dependency
+        message (Ollama down, FAISS index missing, model/API-key issues, …).
     """
     _ensure_bridge_ready()
     payload = _extract_claim_payload(request)
@@ -201,7 +201,7 @@ def run_full_analysis_sync(request: Dict[str, Any]) -> Dict[str, Any]:
     claim_id = str(payload.get("claim_case_id") or request.get("claim_case_id") or "unknown")
     policy_model = _policy_model_name()
 
-    logger.info("[BRIDGE START] claim=%s stage=normalize policy_model=groq:%s", claim_id, policy_model)
+    logger.info("[BRIDGE START] claim=%s stage=normalize policy_model=ollama:%s", claim_id, policy_model)
     try:
         normalized = normalize_claim_case_payload(payload)
         state = ClaimState(**normalized)
@@ -219,7 +219,8 @@ def run_full_analysis_sync(request: Dict[str, Any]) -> Dict[str, Any]:
     logger.info("[BRIDGE] claim=%s stage=fraud_done recommendation=%s escalate=%s",
                 claim_id, package.final_recommendation, package.escalation_required)
 
-    # Base result always carries the (successful) fraud output.
+    # Base result always carries the (successful) fraud output. Policy is layered
+    # on top and never erases it.
     result: Dict[str, Any] = {
         "fraud_result": fraud_result,
         "policy_decision_report": None,
@@ -229,12 +230,12 @@ def run_full_analysis_sync(request: Dict[str, Any]) -> Dict[str, Any]:
         "meta": {
             "fraud_recommendation": package.final_recommendation,
             "fraud_escalation_required": package.escalation_required,
-            "policy_provider": f"groq:{policy_model}",
-            "policy_embeddings": "huggingface:BAAI/bge-small-en-v1.5",
+            "policy_provider": f"ollama:{policy_model}",
+            "policy_embeddings": "ollama:nomic-embed-text",
         },
     }
 
-    logger.info("[BRIDGE] claim=%s stage=policy_start provider=groq:%s", claim_id, policy_model)
+    logger.info("[BRIDGE] claim=%s stage=policy_start provider=ollama:%s", claim_id, policy_model)
     try:
         from policy_agent.mock_data import get_initial_state
         from policy_agent.orchestrator import app as policy_app
@@ -303,11 +304,15 @@ async def run_full_pipeline(request: Dict[str, Any]):
     if not _extract_claim_payload(request):
         raise HTTPException(422, "Invalid payload — expected a JSON object.")
 
+    # Delegate to the shared resilient service so this manual endpoint behaves
+    # exactly like the upload auto-trigger: a policy failure preserves the fraud
+    # result and is reported with an explicit dependency category (Ollama down,
+    # FAISS index missing, …) instead of discarding everything with a 500.
     try:
         return await run_in_threadpool(run_full_analysis_sync, request)
     except HTTPException:
         raise
-    except ValueError as exc:
+    except ValueError as exc:          # payload / normalisation problem
         raise HTTPException(422, str(exc))
-    except Exception as exc:
+    except Exception as exc:           # fraud pipeline failure (policy no longer raises)
         raise HTTPException(500, str(exc))

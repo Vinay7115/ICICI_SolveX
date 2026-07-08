@@ -3,41 +3,60 @@
 REQUIRED_FIELDS = {
     "CLAIMANT_STATEMENT_FORM": {
         "critical": [
+            "Insurance.PolicyNumbers",
+            "LifeAssured.Name",
+            "LifeAssured.DateOfDeath",
+            "LifeAssured.NatureOfDeath",
+            "LifeAssured.CauseOfDeath",
             "Claimant.Name",
             "Claimant.DateOfBirth",
+            "Claimant.RelationshipWithLifeAssured",
             "Claimant.MobileNumber",
-            "Claimant.PAN",
-            "LifeAssured.DateOfDeath",
-            "LifeAssured.CauseOfDeath",
-            "LifeAssured.PlaceOfDeath",
+            "Claimant.PAN"
         ],
         "important": [
             "Claimant.Gender",
-            "Claimant.HouseOrFlatNumber",
-            "Claimant.Street",
-            "Claimant.VillageTownCity",
-            "Claimant.State",
-            "Claimant.Pincode",
             "Claimant.EmailId",
-            "Claimant.AlternateMobileNumber",
+            "Claimant.Pincode",
+            "Claimant.State",
+            "Claimant.Country",
+            "Claimant.Nationality",
             "Claimant.IsPoliticallyExposedPerson",
-            "LifeAssured.IntimationDate",
-            "LifeAssured.PlaceOfIntimationOfDeath",
+            "Claimant.IsNRI",
+            "LifeAssured.PlaceOfDeath",
+            "Payout.SelectedPayoutOption",
             "Witness.Name",
             "Witness.Relationship",
             "Witness.MobileNumber"
         ],
         "optional": [
+            "Claimant.HouseOrFlatNumber",
+            "Claimant.BuildingName",
+            "Claimant.Street",
+            "Claimant.AreaOrLocality",
+            "Claimant.VillageTownCity",
+            "Claimant.District",
+            "Claimant.AlternateMobileNumber",
+            "Claimant.LandlineNumber",
             "Claimant.Occupation",
-            "Hospital.MobileNumber",
-            "Hospital.AlternateMobileNumber",
-            "Hospital.EmailId",
-            "TreatingDoctor.EmailId",
-            "TreatingDoctor.LandlineNumber"
+            "LifeAssured.FatherOrHusbandName",
+            "LifeAssured.OccupationCategory",
+            "LifeAssured.EmployerName",
+            "TreatingDoctor.Name",
+            "TreatingDoctor.RegistrationNumber",
+            "Hospital.Name",
+            "Hospital.Address",
+            "Medical.AdmissionDate",
+            "Medical.DischargeDate",
+            "Medical.HospitalizationInLast5Years",
+            "Lifestyle.SmokingDuration",
+            "Lifestyle.TobaccoDuration",
+            "Declarant.Name",
+            "Declarant.LanguageExplainedIn"
         ],
         "bank_critical": [
-            "Bank.AccountNumber",
             "Bank.AccountHolderName",
+            "Bank.AccountNumber",
             "Bank.BankName",
             "Bank.IFSCCode",
             "Bank.AccountType"
@@ -45,19 +64,63 @@ REQUIRED_FIELDS = {
     },
     "DEATH_CERTIFICATE": {
         "critical": [
-            "Deceased.DateOfDeath",
-            "Deceased.CauseOfDeath",
             "Deceased.Name",
+            "Deceased.Gender",
+            "Deceased.DateOfDeath",
             "Registration.RegistrationNumber",
-            "Registration.DateOfIssue"
+            "Registration.DateOfRegistration"
         ],
         "important": [
-            "Deceased.DateOfCremation",
+            "Deceased.AgeAtDeath",
+            "Family.FatherName",
+            "Family.MotherName",
+            "Family.SpouseName",
             "DeathLocation.PlaceOfDeath",
-            "IssuingAuthority.AuthorityName",
-            "IssuingAuthority.IssuingOfficerPositionName",
+            "Addresses.AddressAtTimeOfDeath",
+            "Addresses.PermanentAddress",
+            "Registration.DateOfIssue",
             "IssuingAuthority.District",
             "IssuingAuthority.State"
+        ],
+        "optional": [
+            "Deceased.TimeOfDeath",
+            "Deceased.DateOfCremation",
+            "Deceased.DateOfAccident",
+            "Deceased.CauseOfDeath",
+            "Identifiers.DeceasedAadhaarNumber",
+            "Identifiers.UIDOfDeceased",
+            "Family.FatherAadhaarNumber",
+            "Family.MotherAadhaarNumber",
+            "Family.SpouseAadhaarNumber",
+            "DeathLocation.InstitutionName",
+            "DeathLocation.InstitutionType",
+            "DeathLocation.InstitutionAddress",
+            "Addresses.HouseOrFlatNumber",
+            "Addresses.BuildingName",
+            "Addresses.Street",
+            "Addresses.AreaOrLocality",
+            "Addresses.VillageTownCity",
+            "Addresses.Locality",
+            "Addresses.SubDistrict",
+            "Addresses.District",
+            "Addresses.State",
+            "Addresses.Country",
+            "Addresses.Pincode",
+            "Registration.ApplicationNumber",
+            "Registration.IssueTehsil",
+            "Registration.IssueVillage",
+            "Registration.UpdatedOn",
+            "Registration.Remarks",
+            "IssuingAuthority.AuthorityName",
+            "IssuingAuthority.AuthorityDesignation",
+            "IssuingAuthority.IssuingOfficerPositionName",
+            "IssuingAuthority.OfficeName",
+            "IssuingAuthority.LocalBodyName",
+            "CertificateMetadata.FormNumber",
+            "CertificateMetadata.CertificateType",
+            "CertificateMetadata.QRCodePresent",
+            "CertificateMetadata.BarcodePresent",
+            "CertificateMetadata.DigitalCertificate"
         ]
     },
     "AADHAAR_CARD": {
@@ -179,21 +242,36 @@ def validate_document(doc_type, extracted_data):
     low_confidence = []
 
     for field in config.get("critical", []):
-        val = get_nested_value(extracted_data, field) or {}
+        val = get_nested_value(extracted_data, field)
+        if isinstance(val, list):
+            if len(val) == 0:
+                missing_critical.append(field)
+            continue
+        val = val or {}
         if not val.get("value"):
             missing_critical.append(field)
         elif val.get("ocr_confidence", 100) < 60 or val.get("extraction_confidence", 1) < 0.6:
             low_confidence.append(field)
 
     for field in config.get("important", []):
-        val = get_nested_value(extracted_data, field) or {}
+        val = get_nested_value(extracted_data, field)
+        if isinstance(val, list):
+            if len(val) == 0:
+                missing_important.append(field)
+            continue
+        val = val or {}
         if not val.get("value"):
             missing_important.append(field)
 
     if doc_type == "CLAIMANT_STATEMENT_FORM":
         missing_bank = []
         for field in config.get("bank_critical", []):
-            val = get_nested_value(extracted_data, field) or {}
+            val = get_nested_value(extracted_data, field)
+            if isinstance(val, list):
+                if len(val) == 0:
+                    missing_bank.append(field)
+                continue
+            val = val or {}
             if not val.get("value"):
                 missing_bank.append(field)
         if len(missing_bank) >= 2:

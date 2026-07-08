@@ -230,7 +230,7 @@ class ClaimEvidenceGraphEngine:
 
         # ── Step 10: Local LLM Graph Summary ──────────────────────────────────
         logger.info("[Agent 7] Calling Local LLM for Graph Summary...")
-        explanation = self.llm.route_to_local(local_prompt)
+        explanation = self.llm.route_to_fast_llm(local_prompt)
         if explanation:
             state.graph_analysis["graph_summary"] = explanation
 

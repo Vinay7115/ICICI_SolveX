@@ -52,6 +52,25 @@ MIN_CLAIMS_FOR_RARITY = 10
 FRAUD_RING_ENTITY_THRESHOLD    = 2   # entity shared across 2+ claims
 FRAUD_RING_COMPONENT_THRESHOLD = 3   # 3+ claims in one component
 
+# ── Strong personal-identity entity types ─────────────────────────────────────
+# Only these declare a fraud RING when shared across claims. Sharing a *facility*
+# (hospital, ROHINI ID, city) or a common name is normal — many genuine claims
+# route through the same hospital — so those are recorded as informational only,
+# never as a ring. A ring requires a shared PERSON/ACCOUNT identity or an
+# explicit historical link.
+STRONG_IDENTITY_TYPES: Set[str] = {
+    "nominee_id", "nominee",
+    "bank_account", "bank_account_number", "account_number",
+    "bank_ifsc", "ifsc", "ifsc_code",
+    "pan", "pan_number", "pannumber",
+    "aadhaar", "aadhaar_number", "aadhaarnumber", "uid",
+    "contact", "contact_number", "mobile", "mobile_number",
+    "phone", "phone_number", "alternate_mobile_number",
+    "email", "email_id",
+    "epic_number", "voter_id",
+    "passport_number", "driving_licence_number", "driving_license_number",
+}
+
 # BFS depth for connected claim traversal
 GRAPH_TRAVERSAL_DEPTH = 3
 
@@ -180,14 +199,27 @@ class GraphIntelligenceService:
                     + len(other_claims)
                 )
                 weight = self._entity_risk_weight(entity_type, entity_value)
-                risk_score += weight
-                fraud_ring = True
-                risk_flags.append(
-                    f"Shared {entity_type} '{entity_value}' "
-                    f"found in {len(other_claims)} other claim(s): "
-                    f"{sorted(other_claims)} "
-                    f"[weight={weight:.2f}]"
-                )
+                if self._is_strong_identity(entity_type):
+                    # Shared PERSONAL identity (nominee, bank, PAN, phone…) — a
+                    # genuine fraud-ring signal.
+                    risk_score += weight
+                    fraud_ring = True
+                    risk_flags.append(
+                        f"Shared {entity_type} '{entity_value}' "
+                        f"found in {len(other_claims)} other claim(s): "
+                        f"{sorted(other_claims)} "
+                        f"[weight={weight:.2f}]"
+                    )
+                else:
+                    # Shared FACILITY / common entity (hospital, ROHINI, city,
+                    # common name): legitimate claims routinely share these.
+                    # Minor informational signal only — never a ring by itself.
+                    risk_score += min(weight, 0.05)
+                    risk_flags.append(
+                        f"Shared {entity_type} '{entity_value}' across "
+                        f"{len(other_claims)} other claim(s) "
+                        f"(common entity — informational, not a ring)"
+                    )
 
         # ── Direct historical link analysis ───────────────────────────────────
         # Pre-computed links from Team Member 1 — highest confidence
@@ -241,23 +273,27 @@ class GraphIntelligenceService:
             len(historical_connected),
         )
 
-        # ── Connected component analysis ──────────────────────────────────────
+        # ── Connected component analysis (strong-identity links only) ─────────
+        # A component built through shared hospitals would lump every claim from
+        # a busy hospital into one giant "ring". We only count claims connected
+        # through shared PERSONAL identity or explicit historical links.
         component_claim_count = 1
         try:
-            undirected = _GRAPH.to_undirected()
-            component  = nx.node_connected_component(undirected, claim_id)
-            claim_nodes = [
-                n for n in component
-                if _GRAPH.nodes.get(n, {}).get("type") == "claim"
-            ]
-            component_claim_count = len(claim_nodes)
-            if component_claim_count >= FRAUD_RING_COMPONENT_THRESHOLD:
-                risk_score += 0.20
-                fraud_ring = True
-                risk_flags.append(
-                    f"Connected component contains "
-                    f"{component_claim_count} claims"
-                )
+            strong_sub = self._strong_identity_subgraph()
+            if claim_id in strong_sub:
+                component  = nx.node_connected_component(strong_sub, claim_id)
+                claim_nodes = [
+                    n for n in component
+                    if _GRAPH.nodes.get(n, {}).get("type") == "claim"
+                ]
+                component_claim_count = len(claim_nodes)
+                if component_claim_count >= FRAUD_RING_COMPONENT_THRESHOLD:
+                    risk_score += 0.20
+                    fraud_ring = True
+                    risk_flags.append(
+                        f"Connected component (shared identity) contains "
+                        f"{component_claim_count} claims"
+                    )
         except nx.NetworkXError:
             pass
 
@@ -464,8 +500,14 @@ class GraphIntelligenceService:
     # ══════════════════════════════════════════════════════════════════════════
 
     def _find_connected_claims(self, claim_id: str) -> Set[str]:
-        """BFS up to GRAPH_TRAVERSAL_DEPTH hops. Returns all claim nodes."""
-        undirected = _GRAPH.to_undirected()
+        """
+        BFS up to GRAPH_TRAVERSAL_DEPTH hops over the strong-identity subgraph
+        (personal identity + explicit historical links). Returns all claim nodes.
+        Claims sharing only a hospital/city are NOT considered connected.
+        """
+        undirected = self._strong_identity_subgraph()
+        if claim_id not in undirected:
+            return {claim_id}
         try:
             reachable = nx.single_source_shortest_path_length(
                 undirected, claim_id, cutoff=GRAPH_TRAVERSAL_DEPTH,
@@ -476,6 +518,25 @@ class GraphIntelligenceService:
             }
         except nx.NetworkXError:
             return {claim_id}
+
+    @staticmethod
+    def _is_strong_identity(entity_type: str) -> bool:
+        """True if this entity type is a personal identity (fraud-ring relevant)."""
+        return str(entity_type).lower().strip() in STRONG_IDENTITY_TYPES
+
+    @staticmethod
+    def _strong_identity_subgraph() -> "nx.Graph":
+        """
+        Undirected view containing only claim nodes and strong-identity entity
+        nodes (plus the claim↔claim historical LINKED_TO edges between them).
+        Facility/common-entity nodes are excluded so they cannot bridge claims.
+        """
+        keep = [
+            n for n, d in _GRAPH.nodes(data=True)
+            if d.get("type") == "claim"
+            or str(d.get("type", "")).lower() in STRONG_IDENTITY_TYPES
+        ]
+        return _GRAPH.subgraph(keep).to_undirected()
 
     # ══════════════════════════════════════════════════════════════════════════
     # RISK SCORING — rarity-based, no hardcoded weights per entity type

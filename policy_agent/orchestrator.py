@@ -26,10 +26,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph, END
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_ollama import ChatOllama
 from langchain_core.prompts import PromptTemplate
-from langchain_core.output_parsers import PydanticOutputParser
-import httpx
 
 # Project-local imports — package-relative so policy_agent is importable from the
 # project root without any sys.path manipulation (no cwd / scripts-dir hack).
@@ -45,44 +43,13 @@ if "GEMINI_API_KEY" in os.environ and "GOOGLE_API_KEY" not in os.environ:
     os.environ["GOOGLE_API_KEY"] = os.environ["GEMINI_API_KEY"]
 
 # ---------------------------------------------------------------------------
-# LLM — Connection Factory with Gemini Key Fallback / Round-Robin
+# LLM — use env-configured local model (defaults to llama3.2)
 # ---------------------------------------------------------------------------
-def get_policy_llm():
-    """
-    Creates a fresh Gemini network connection with automatic API key fallback.
-    If one API key exhausts its quota or fails, LangChain automatically switches
-    to the next key in the fallback list.
-    """
-    policy_model = os.getenv(
-        "POLICY_LLM_MODEL",
-        os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-    )
-    
-    default_keys = (
-            "gemini api key,"
-            "gemini api key,"
-            "gemini api key,"
-            "gemini api key"
-    )
-    keys_str = os.getenv("GEMINI_API_KEYS", os.getenv("GEMINI_API_KEY", default_keys))
-    keys = [k.strip() for k in keys_str.split(",") if k.strip()]
-    if not keys:
-        keys = [default_keys.split(",")[0]]
-        
-    llms = [
-        ChatGoogleGenerativeAI(
-            model=policy_model,
-            google_api_key=key,
-            temperature=0,
-            max_tokens=8192,
-            max_retries=1,  # Fast failover to next API key on 429 quota / rate limit errors
-        )
-        for key in keys
-    ]
-    
-    if len(llms) > 1:
-        return llms[0].with_fallbacks(llms[1:])
-    return llms[0]
+POLICY_LLM_MODEL = os.getenv(
+    "POLICY_LLM_MODEL",
+    os.getenv("LOCAL_LLM_MODEL", "llama3.2"),
+)
+llm = ChatOllama(model=POLICY_LLM_MODEL, temperature=0)
 
 
 # =============================================================================
@@ -110,7 +77,7 @@ class PolicyOutput(BaseModel):
         description="Exact clause/section of the policy relied upon. Must not be blank if is_covered=True."
     )
     reasoning: str = Field(
-        description="EXTREMELY CONCISE reasoning (MAX 2 SENTENCES). Do NOT copy policy text."
+        description="Step-by-step reasoning grounded in the retrieved policy text."
     )
     exclusions_triggered: List[str] = Field(
         default_factory=list,
@@ -151,14 +118,14 @@ class ClaimDecisionReport(BaseModel):
     fraud_risk_level: str = Field(description="LOW / MEDIUM / HIGH from Stage 3.")
     fraud_risk_score: float = Field(description="Numeric fraud score 0.0–1.0.")
     fraud_reasoning_summary: str = Field(
-        description="A 1-sentence summary of the fraud agent's key findings."
+        description="Plain-language summary of the fraud agent's key findings."
     )
     non_disclosure_detected: bool = Field(
         description="True if Stage 3 detected a material non-disclosure."
     )
     non_disclosure_detail: str = Field(
         default="",
-        description="Short description of the non-disclosure if detected."
+        description="Description of the non-disclosure if detected."
     )
     hospital_verified: bool = Field(
         description="Whether the treating hospital was verified against the registry."
@@ -196,7 +163,10 @@ class ClaimDecisionReport(BaseModel):
         description="APPROVED / PARTIALLY_APPROVED / ESCALATE_HUMAN / REJECTED"
     )
     decision_reasoning: str = Field(
-        description="CONCISE reasoning (MAX 3 SENTENCES) linking fraud and policy findings. DO NOT write an essay."
+        description=(
+            "Full plain-language reasoning chain linking fraud findings, "
+            "policy clauses, and the final verdict. IRDAI-defensible."
+        )
     )
     confidence_score: float = Field(
         description="Reviewer's composite confidence in this automated decision. 0.0–1.0."
@@ -324,13 +294,6 @@ by 0.10 for unverified hospital, by 0.25 for suicide window.
 
 You must cite a specific policy section for EVERY coverage determination.
 Never invent clauses. If text does not support a claim, say so.
-
-CRITICAL JSON RULES:
-1. You must provide your final answer ONLY as a valid JSON object.
-2. DO NOT output any thoughts, preambles, or raw text outside the JSON.
-3. DO NOT copy or quote large blocks of policy text. Keep your text fields concise.
-
-{format_instructions}
 """
 
 
@@ -408,6 +371,11 @@ CONFIDENCE SCORING:
   -0.25 for non_disclosure_detected = True
   -0.20 for fraud_risk_score > 0.50
   -0.10 for hospital_verified = False
+  -0.15 for each uncertainty_flag (max 3 deductions)
+  -0.10 for early_claim_flag = True
+  -0.30 for suicide_window_flag = True
+  Floor at 0.0.
+
 DECISION REASONING must:/
   1. Reference specific fraud findings from Stage 3
   2. Reference specific policy clauses from Stage 4
@@ -416,13 +384,6 @@ DECISION REASONING must:/
   5. Be written in plain language suitable for IRDAI regulatory review
 
 Populate ALL fields of the ClaimDecisionReport schema completely.
-
-CRITICAL JSON RULES:
-1. You must provide your final answer ONLY as a valid JSON object.
-2. DO NOT output any thoughts, preambles, or raw text outside the JSON.
-3. DO NOT copy or quote large blocks of policy text. Keep your text fields concise.
-
-{format_instructions}
 """
 
 
@@ -461,12 +422,23 @@ def _safe(state: dict, *keys, default="N/A"):
 
 
 def _extract_fraud_fields(state: dict) -> dict:
-    """Pulls all fraud-related fields from state."""
+    """
+    Pulls all fraud-related fields from state.
+
+    FIXED: reads non_disclosure_analysis, external_verification, and
+    early_claim_analysis directly from top-level state — these are placed
+    there by mock_data.get_initial_state() (or your live fraud pipeline
+    adapter). No nested fallback into fraud_analysis — that fallback was
+    always returning {} silently and masking real fraud signals.
+    """
     fa        = state.get("fraud_analysis") or {}
     non_disc  = state.get("non_disclosure_analysis") or {}
     ext_verif = state.get("external_verification") or {}
     early     = state.get("early_claim_analysis") or {}
-    trust     = state.get("trust_analysis") or {}
+
+    # trust_analysis lives at top-level too if you choose to add it to state;
+    # otherwise fall back gracefully to fraud_analysis confidence fields.
+    trust = state.get("trust_analysis") or {}
 
     return {
         "fraud_risk_score":        fa.get("fraud_risk_score", 0.0),
@@ -486,6 +458,7 @@ def _extract_claim_fields(state: ClaimState) -> dict:
     cd = state.get("claim_details") or {}
     ext = state.get("extracted_data") or {}
     
+    # Check multiple possible paths for the mock data
     claimant = state.get("claimant_name") or _safe(cd, "claimant", "name") or _safe(ext, "claimant_identity", "name", default="John Doe")
     policy = state.get("policy_id") or cd.get("policy_number") or ext.get("policy_reference", "POL-998877")
     
@@ -516,6 +489,11 @@ def _extract_claim_fields(state: ClaimState) -> dict:
 
 # ── Node 1: Pre-Flight Fraud Gate ─────────────────────────────────────────────
 def fraud_gate_node(state: ClaimState) -> dict:
+    """
+    Reads Stage 3 fraud output. Flags suicide window, non-disclosure, and
+    early-claim risk. These flags are injected into the policy agent's prompt
+    so the policy agent can apply the correct clause routing.
+    """
     print("-> [Gate] Fraud signal pre-flight check...")
 
     fraud = _extract_fraud_fields(state)
@@ -548,17 +526,20 @@ def fraud_gate_node(state: ClaimState) -> dict:
 
 # ── Node 2: Policy Interpretation Agent ──────────────────────────────────────
 def policy_interpretation_node(state: ClaimState) -> dict:
+    """
+    Core RAG + LLM policy interpretation.
+    Receives fraud signals from the Fraud Gate and applies
+    iProtect Smart clause routing (death type, suicide window, WoP-PD, etc.)
+    """
     print("-> [Agent 1] Policy Interpretation Agent reading policy...")
-    llm = get_policy_llm()
-    parser = PydanticOutputParser(pydantic_object=PolicyOutput)
-    
+
     fraud  = _extract_fraud_fields(state)
     claim  = _extract_claim_fields(state)
     suicide_window = state.get("suicide_window_flag", False)
     calc_multiplier = 10 if claim["age_at_entry"] < 45 else 7
     calc_gross = max(claim["sum_assured"], claim["annualised_premium"] * calc_multiplier)
     claim["system_calculated_gross"] = calc_gross
-    
+    # Build a rich, context-aware retrieval query
     query_parts = [state.get("conflict_reason", "")]
     query_parts.append(f"death benefit clause {claim['death_type']}")
     if claim["death_type"] == "SUICIDE":
@@ -598,23 +579,12 @@ def policy_interpretation_node(state: ClaimState) -> dict:
         early_claim_flag=fraud["early_claim_flag"],
         conflict_reason=state.get("conflict_reason", "No specific conflict reported."),
         retrieved_clauses=combined_clauses,
-        format_instructions=parser.get_format_instructions(),
     )
 
-    response_msg = llm.invoke(formatted_prompt)
-    
-    # Robust parsing in case HF model adds a preamble
-    try:
-        response: PolicyOutput = parser.invoke(response_msg)
-    except Exception:
-        import re
-        match = re.search(r'\{.*\}', response_msg.content, re.DOTALL)
-        if match:
-            parsed_json = json.loads(match.group(0))
-            response = PolicyOutput(**parsed_json)
-        else:
-            raise ValueError(f"LLM did not return valid JSON: {response_msg.content}")
-    
+    structured_llm = llm.with_structured_output(PolicyOutput)
+    response: PolicyOutput = structured_llm.invoke(formatted_prompt)
+
+    # Persist structured policy output into state
     policy_result = {
         "is_covered":            response.is_covered,
         "coverage_verdict":      response.coverage_verdict,
@@ -659,42 +629,61 @@ def policy_interpretation_node(state: ClaimState) -> dict:
 
 # ── Node 3: Claim Summary & Review Agent ─────────────────────────────────────
 def claim_summary_and_review_node(state: ClaimState) -> dict:
+    """
+    Synthesises all upstream signals into the final ClaimDecisionReport.
+    Applies mandatory decision rules before calling the LLM so that
+    rule-based decisions (suicide clause, critical fraud) are never
+    overridden by LLM creativity.
+    """
     print("-> [Agent 2] Review Agent generating ClaimDecisionReport...")
-    llm = get_policy_llm()
-    parser = PydanticOutputParser(pydantic_object=ClaimDecisionReport)
-    
+
     fraud   = _extract_fraud_fields(state)
     claim   = _extract_claim_fields(state)
     pr      = state.get("policy_result", {})
     suicide_window = state.get("suicide_window_flag", False)
 
+    # ── Pre-LLM deterministic overrides ──────────────────────────────────────
+    # These rules mirror the policy's non-negotiable clauses.
     forced_decision = None
     forced_reason   = ""
 
+    # Rule: Suicide within 12 months → NOT full benefit, only 80% premiums
     if suicide_window and claim["death_type"] == "SUICIDE":
         forced_decision = "REJECTED"
         forced_reason   = (
-            "Per Part F Clause 11: death by suicide within 12 months of policy inception. "
-            "Full benefit is NOT payable. 80% of premiums refunded."
+            "Per Part F Clause 11 (ICICI Pru iProtect Smart): death by suicide within "
+            "12 months of policy inception. Full death benefit is NOT payable. "
+            "Only 80% of premiums paid will be refunded. Automated approval is blocked."
         )
 
+    # Rule: Non-disclosure within contestability window → must escalate
     if fraud["non_disclosure_detected"] and claim["months_since_inception"] <= 36:
         forced_decision = "ESCALATE_HUMAN"
         forced_reason   = (
-            "Material non-disclosure detected. Policy within 3-year contestability window. "
-            "Senior investigator review required."
+            "Material non-disclosure detected (Annexure IV, Section 45). "
+            "Policy is within the 3-year contestability window. "
+            f"Detail: {fraud['non_disclosure_detail']}. "
+            "Senior investigator review required before any decision."
         )
 
+    # Rule: Critical fraud score
     if fraud["fraud_risk_score"] >= 0.85:
         forced_decision = "ESCALATE_HUMAN"
         forced_reason   = (
-            f"Critical fraud risk score ({fraud['fraud_risk_score']}) detected. "
-            "Automated decision blocked."
+            f"Critical fraud risk score ({fraud['fraud_risk_score']}) detected by Stage 3. "
+            "Automated decision is blocked. Senior fraud investigator must review."
         )
 
-    docs_reviewed_str = "; ".join([f"{d}" for d in claim.get("documents_verified", [])]) or "Not specified"
+    # ── Format inputs for LLM ─────────────────────────────────────────────────
+    docs_reviewed_str = "; ".join(
+        [f"{d}" for d in claim.get("documents_verified", [])]
+    ) or "Not specified"
     doc_flags_str     = "; ".join(claim.get("document_flags", [])) or "None"
-    fraud_reasons_str = "; ".join(fraud["fraud_reasoning_summary"]) if isinstance(fraud["fraud_reasoning_summary"], list) else str(fraud["fraud_reasoning_summary"])
+    fraud_reasons_str = (
+        "; ".join(fraud["fraud_reasoning_summary"])
+        if isinstance(fraud["fraud_reasoning_summary"], list)
+        else str(fraud["fraud_reasoning_summary"])
+    )
     policy_flags_str  = "; ".join(pr.get("uncertainty_flags", [])) or "None"
     excl_str          = "; ".join(pr.get("exclusions_triggered", [])) or "None"
     clauses_str       = pr.get("cited_policy_section", "None cited")
@@ -726,22 +715,10 @@ def claim_summary_and_review_node(state: ClaimState) -> dict:
         exclusions_applied=excl_str,
         policy_uncertainty_flags=policy_flags_str,
         policy_confidence=pr.get("confidence_score", 0.0),
-        format_instructions=parser.get_format_instructions(),
     )
 
-    response_msg = llm.invoke(formatted_prompt)
-    
-    # Robust parsing in case HF model adds a preamble
-    try:
-        report: ClaimDecisionReport = parser.invoke(response_msg)
-    except Exception:
-        import re
-        match = re.search(r'\{.*\}', response_msg.content, re.DOTALL)
-        if match:
-            parsed_json = json.loads(match.group(0))
-            report = ClaimDecisionReport(**parsed_json)
-        else:
-            raise ValueError(f"LLM did not return valid JSON: {response_msg.content}")
+    structured_llm = llm.with_structured_output(ClaimDecisionReport)
+    report: ClaimDecisionReport = structured_llm.invoke(formatted_prompt)
     
     report.claim_id             = claim["claim_id"]
     report.policy_id            = claim["policy_id"]
@@ -767,11 +744,13 @@ def claim_summary_and_review_node(state: ClaimState) -> dict:
     report.policy_clauses_cited = [pr.get("cited_policy_section", "")] if pr.get("cited_policy_section") else []
     report.exclusions_applied   = pr.get("exclusions_triggered", [])
 
+    # ── Apply deterministic overrides AFTER LLM (safety net) ─────────────────
     if forced_decision:
         report.final_decision    = forced_decision
         report.escalation_reason = forced_reason
         report.decision_reasoning = forced_reason + "\n\n" + report.decision_reasoning
 
+    # ── Persist decision and full report into state ───────────────────────────
     return {
         "claim_decision_report": report.model_dump(),
         "final_status":          report.final_decision,
@@ -826,6 +805,7 @@ def escalate_human_node(state: ClaimState) -> dict:
     rpt = state.get("claim_decision_report", {})
     reason = rpt.get("escalation_reason", "See uncertainty flags and fraud findings.")
 
+    # Build a structured handoff bundle
     context_bundle = {
         "escalation_reason":    reason,
         "claim_id":             state.get("claim_id"),
@@ -868,6 +848,10 @@ def rejected_node(state: ClaimState) -> dict:
 # =============================================================================
 
 def review_router(state: ClaimState) -> Literal["approved", "partial_approved", "escalate_human", "rejected"]:
+    """
+    Routes based on final_status set by the Review Agent.
+    Deterministic — the LLM's decision is already baked into final_status.
+    """
     status     = state.get("final_status", "ESCALATE_HUMAN").upper()
     confidence = state.get("confidence_score", 0.0)
 
@@ -880,6 +864,7 @@ def review_router(state: ClaimState) -> Literal["approved", "partial_approved", 
     elif status == "REJECTED":
         return "rejected"
     else:
+        # Default: any ambiguity → human escalation
         return "escalate_human"
 
 
@@ -937,6 +922,7 @@ def render_final_report(final_state: dict):
     print(f"  Generated : {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}")
     print(sep)
 
+    # ── 1. Identity ──────────────────────────────────────────────────────────
     print("\n  1. CLAIM IDENTITY")
     print(thin)
     print(f"  Claim ID          : {rpt.get('claim_id', final_state.get('claim_id', 'N/A'))}")
@@ -946,6 +932,7 @@ def render_final_report(final_state: dict):
     print(f"  Incident Type     : {rpt.get('incident_type', 'N/A')}")
     print(f"  Incident Date     : {rpt.get('incident_date', 'N/A')}")
 
+    # ── 2. Documents Reviewed ────────────────────────────────────────────────
     print("\n  2. DOCUMENTS REVIEWED")
     print(thin)
     docs = rpt.get("documents_reviewed", [])
@@ -955,6 +942,7 @@ def render_final_report(final_state: dict):
         print("  Document Flags:")
         print(_fmt_list(flags))
 
+    # ── 3. Fraud & Risk Assessment ───────────────────────────────────────────
     print("\n  3. FRAUD & RISK ASSESSMENT")
     print(thin)
     print(f"  Fraud Risk Level  : {rpt.get('fraud_risk_level', 'N/A')}")
@@ -967,6 +955,7 @@ def render_final_report(final_state: dict):
     print(f"  Suicide Window    : {rpt.get('suicide_window_flag', 'N/A')}")
     print(f"  Fraud Reasoning   :\n    {rpt.get('fraud_reasoning_summary', 'N/A')}")
 
+    # ── 4. Policy Coverage Analysis ──────────────────────────────────────────
     print("\n  4. POLICY COVERAGE ANALYSIS (iProtect Smart)")
     print(thin)
     print(f"  Coverage Verdict  : {rpt.get('policy_coverage_verdict', 'N/A')}")
@@ -981,12 +970,14 @@ def render_final_report(final_state: dict):
         print("  Exclusions Applied:")
         print(_fmt_list(excl))
 
+    # ── 5. Areas of Uncertainty ──────────────────────────────────────────────
     unc = rpt.get("uncertainty_flags", [])
     if unc:
         print("\n  5. AREAS OF UNCERTAINTY")
         print(thin)
         print(_fmt_list(unc))
 
+    # ── 6. Final Decision ────────────────────────────────────────────────────
     decision = rpt.get("final_decision", final_state.get("final_status", "UNKNOWN"))
     confidence = rpt.get("confidence_score", final_state.get("confidence_score", 0.0))
 
@@ -1012,11 +1003,13 @@ def render_final_report(final_state: dict):
     for line in reasoning.split("\n"):
         print(f"    {line}")
 
+    # ── 7. Agent Reasoning Chain ─────────────────────────────────────────────
     print("\n  7. AGENT REASONING CHAIN")
     print(thin)
     for line in final_state.get("agent_reasoning", "").split("\n"):
         print(f"    {line}")
 
+    # ── 8. Compliance Audit Log ───────────────────────────────────────────────
     print("\n  8. COMPLIANCE AUDIT TRAIL")
     print(thin)
     for entry in final_state.get("audit_log", []):
@@ -1029,6 +1022,7 @@ def render_final_report(final_state: dict):
         if entry.get("flags"):
             print(f"    Flags: {entry['flags']}")
 
+    # ── Platform boundary notice ──────────────────────────────────────────────
     print(f"\n{sep}")
     print("  PLATFORM BOUNDARY — No payment action is triggered by this report.")
     print("  This document is the terminal output of the AI Claims Decision Engine.")
@@ -1050,3 +1044,4 @@ if __name__ == "__main__":
     final_state   = app.invoke(initial_state)
 
     render_final_report(final_state)
+
