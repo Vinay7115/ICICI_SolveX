@@ -1,0 +1,175 @@
+import os
+import json
+import logging
+import re
+from typing import Dict, Any, Optional
+
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_core.messages import HumanMessage
+
+logger = logging.getLogger(__name__)
+
+
+class LLMService:
+    """
+    Unified LLM Router (Upgraded to Hugging Face):
+    - route_to_gemini(): Legacy method name. Now routes JSON-enforced reasoning tasks to HF.
+    - route_to_local(): Legacy method name. Now routes text summarization tasks to HF.
+    """
+
+    def __init__(self, redis_client=None):
+        self.redis = redis_client
+        self.cache_ttl = 86400 * 30  # 30 days
+        self.mode = os.environ.get("LLM_MODE", "enabled").lower()
+
+        # Track if API fails repeatedly (e.g., rate limits)
+        self._api_exhausted: dict = {}  # {model_name: bool}
+
+        # Gemini Fallback Config
+        self.gemini_model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+
+    def _get_fallback_llm(self, temperature=0.0):
+        default_keys = (
+            "AIzaSyDHmimD9batMvi6MO0PAX97Z07ZIzxDEwY,"
+            "AIzaSyBm7VobIoL_jDr6KssRFH4pYQpB3iXM-Cw,"
+            "AIzaSyB3P5UaoHuIvj4l2jlTT7znBrMqYaisLbk,"
+            "AIzaSyAER07MKzCk-_sn5T7EalArNb4Nofl6Prw"
+        )
+        keys_str = os.environ.get("GEMINI_API_KEYS", os.environ.get("GEMINI_API_KEY", default_keys))
+        keys = [k.strip() for k in keys_str.split(",") if k.strip()]
+        if not keys:
+            keys = [default_keys.split(",")[0]]
+            
+        llms = [
+            ChatGoogleGenerativeAI(
+                model=self.gemini_model_name,
+                google_api_key=key,
+                temperature=temperature,
+                max_tokens=8192,
+                max_retries=1,
+            )
+            for key in keys
+        ]
+        if len(llms) > 1:
+            return llms[0].with_fallbacks(llms[1:])
+        return llms[0]
+
+    def _cache_get(self, key: str) -> Optional[str]:
+        if not self.redis:
+            return None
+        try:
+            val = self.redis.get(key)
+            return val.decode('utf-8') if val else None
+        except Exception as e:
+            logger.warning(f"[LLMService] Redis GET failed: {e}")
+            return None
+
+    def _cache_set(self, key: str, value: str):
+        if not self.redis:
+            return
+        try:
+            self.redis.setex(self.cache_ttl, value)
+        except Exception as e:
+            logger.warning(f"[LLMService] Redis SET failed: {e}")
+
+    def _extract_robust_json(self, text: str) -> dict:
+        """
+        Aggressively hunts for a JSON object inside the LLM response,
+        ignoring any conversational preambles or markdown formatting.
+        """
+        text = text.strip()
+        
+        # 1. Try a direct parse first
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+
+        # 2. Strip markdown blocks if present and try again
+        clean_text = text
+        if "```json" in clean_text:
+            clean_text = clean_text.split("```json")[1].split("```")[0].strip()
+            try:
+                return json.loads(clean_text)
+            except json.JSONDecodeError:
+                pass
+                
+        if "```" in clean_text:
+            clean_text = clean_text.split("```")[1].split("```")[0].strip()
+            try:
+                return json.loads(clean_text)
+            except json.JSONDecodeError:
+                pass
+
+        # 3. Aggressive Regex Extraction: Find the outermost { }
+        match = re.search(r'\{.*\}', text, re.DOTALL)
+        if match:
+            try:
+                return json.loads(match.group(0))
+            except json.JSONDecodeError:
+                pass
+                
+        raise ValueError(f"Could not locate valid JSON structure in LLM response. Raw output: {text[:200]}...")
+
+    def route_to_gemini(self, prompt: str, enforce_json: bool = True) -> Optional[Dict[str, Any]]:
+        """
+        Routes to Gemini Flash with multi-key fallback rotation.
+        If enforce_json=True, it aggressively extracts and parses the JSON.
+        """
+        if self.mode == "disabled":
+            logger.info("[LLMService] LLM_MODE is disabled. Skipping LLM call.")
+            return None
+
+        cache_key = f"llm:gemini:json:{hash(prompt)}"
+        cached = self._cache_get(cache_key)
+        if cached:
+            try:
+                return json.loads(cached) if enforce_json else cached
+            except json.JSONDecodeError:
+                pass
+
+        try:
+            if enforce_json and "json" not in prompt.lower():
+                prompt += "\n\nCRITICAL: You must respond ONLY in valid JSON format. Do not add conversational text."
+
+            llm = self._get_fallback_llm(temperature=0.0)
+            response = llm.invoke([HumanMessage(content=prompt)])
+            text_response = response.content.strip()
+
+            if enforce_json:
+                result = self._extract_robust_json(text_response)
+                self._cache_set(cache_key, json.dumps(result))
+                return result
+            else:
+                self._cache_set(cache_key, text_response)
+                return text_response
+
+        except Exception as e:
+            err_str = str(e)
+            print(f"DEBUG: Exception in route_to_gemini (Gemini): {err_str}")
+            logger.error(f"[LLMService] Gemini API call failed across all fallback keys: {e}")
+            return None
+
+    def route_to_local(self, prompt: str) -> Optional[str]:
+        """
+        Routes to Gemini Flash for fast text summarization with multi-key fallback.
+        """
+        if self.mode == "disabled":
+            logger.info("[LLMService] LLM_MODE is disabled. Skipping Local LLM call.")
+            return None
+
+        cache_key = f"llm:gemini:text:{hash(prompt)}"
+        cached = self._cache_get(cache_key)
+        if cached:
+            return cached
+
+        try:
+            llm = self._get_fallback_llm(temperature=0.3)
+            response = llm.invoke([HumanMessage(content=prompt)])
+            text_response = response.content.strip()
+            
+            self._cache_set(cache_key, text_response)
+            return text_response
+        except Exception as e:
+            logger.error(f"[LLMService] Gemini text call failed across all fallback keys: {e}")
+            return None

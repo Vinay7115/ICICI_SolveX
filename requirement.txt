@@ -1,0 +1,46 @@
+fastapi>=0.111,<0.112
+uvicorn[standard]>=0.30,<0.31
+python-multipart>=0.0.9,<0.0.10
+python-dotenv>=1.0,<2.0
+httpx>=0.27,<0.28
+requests>=2.31
+openai>=1.30,<2.0
+Pillow>=10.3,<11.0
+numpy>=1.26,<2.0
+opencv-python>=4.10,<5.0
+rapidocr-onnxruntime>=1.3,<2.0
+pytesseract>=0.3.10,<0.4
+pymupdf>=1.24,<2.0
+pyzbar>=0.1.9,<0.2
+deepface>=0.0.93,<0.1
+retina-face>=0.0.17,<0.1
+tf-keras>=2.16,<3.0
+
+# ── Fraud + Policy pipeline runtime (api/routers/fraud_bridge.py →
+#    fraud_pipeline/ + policy_agent/). Without these the bridge is disabled at
+#    startup and the upload pipeline runs OCR/extraction only.
+langgraph>=0.2
+langchain>=0.2
+langchain-community>=0.2
+langchain-text-splitters>=0.2
+langchain-openai>=0.1
+langchain-ollama>=0.1
+langchain-groq>=0.1          # policy LLM (ChatGroq)
+langchain-huggingface>=0.1   # policy RAG embeddings (HuggingFaceEmbeddings)
+sentence-transformers>=2.2   # offline embedding models
+faiss-cpu>=1.8               # policy RAG vector index
+pydantic>=2.7
+pydantic-settings>=2.2
+google-generativeai     # fraud — Gemini reasoning (agents 2 & 7)
+scikit-learn            # fraud — IsolationForest anomaly detection (agent 2)
+networkx           # fraud — claim-evidence graph engine (agent 7)
+
+# ── Explainability report
+reportlab
+
+# ── Tests
+pytest
+pytest-asyncio
+
+
+pypdf

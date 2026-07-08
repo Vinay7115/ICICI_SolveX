@@ -1,0 +1,38 @@
+# Lean container runtime: API + OCR + structured extraction + fraud + policy + PDF.
+# Face verification (deepface/tensorflow) is intentionally excluded so the image
+# builds fast and small — it degrades gracefully to "dependency_missing". To
+# enable it, also install: deepface tf-keras retina-face  (see README).
+fastapi>=0.111,<0.112
+uvicorn[standard]>=0.30,<0.31
+python-multipart>=0.0.9,<0.0.10
+python-dotenv>=1.0,<2.0
+httpx>=0.27,<0.28
+requests>=2.31
+openai>=1.30,<2.0
+Pillow>=10.3,<11.0
+numpy>=1.26,<2.0
+opencv-python-headless>=4.10,<5.0
+rapidocr-onnxruntime>=1.3,<2.0
+pytesseract>=0.3.10,<0.4
+pymupdf>=1.24,<2.0
+pyzbar>=0.1.9,<0.2
+
+# Fraud + Policy pipeline
+langgraph>=0.2
+langchain>=0.2
+langchain-community>=0.2
+langchain-text-splitters>=0.2
+langchain-openai>=0.1
+langchain-ollama>=0.1
+langchain-groq>=0.1
+langchain-huggingface>=0.1
+sentence-transformers>=2.2
+faiss-cpu>=1.8
+pydantic>=2.7
+pydantic-settings>=2.2
+google-generativeai>=0.7     # fraud — Gemini reasoning
+scikit-learn>=1.3            # fraud — IsolationForest anomaly detection
+networkx>=3.0                # fraud — claim-evidence graph engine
+
+# Explainability report
+reportlab>=4.0

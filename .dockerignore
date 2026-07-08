@@ -1,0 +1,14 @@
+**/__pycache__/
+**/*.pyc
+.git/
+.venv/
+venv/
+legacy/
+NEXT_STEP/
+scratch/
+tests/
+frontend/node_modules/
+frontend/dist/
+*.md
+.env
+.pytest_cache/

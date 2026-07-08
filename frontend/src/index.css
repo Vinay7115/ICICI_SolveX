@@ -1,0 +1,148 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ───────────────────────────────────────────────────────────────────────────
+   CLAIMOS — ICICI Prudential-inspired design tokens (light + dark)
+   Brand: ICICI orange + Prudential burgundy/maroon
+   ─────────────────────────────────────────────────────────────────────────── */
+:root {
+  --background: 30 33% 98%;
+  --foreground: 240 22% 12%;
+  --card: 0 0% 100%;
+  --card-foreground: 240 22% 12%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 240 22% 12%;
+
+  --brand: 22 92% 52%;
+  --brand-foreground: 0 0% 100%;
+  --maroon: 340 65% 31%;
+  --maroon-foreground: 0 0% 100%;
+
+  --primary: 22 92% 52%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 340 60% 30%;
+  --secondary-foreground: 0 0% 100%;
+
+  --muted: 28 16% 94%;
+  --muted-foreground: 240 6% 42%;
+  --accent: 28 100% 95%;
+  --accent-foreground: 20 90% 40%;
+
+  --destructive: 0 75% 50%;
+  --destructive-foreground: 0 0% 100%;
+  --success: 152 58% 38%;
+  --success-foreground: 0 0% 100%;
+  --warning: 38 95% 48%;
+  --warning-foreground: 36 60% 12%;
+  --info: 214 84% 54%;
+  --info-foreground: 0 0% 100%;
+
+  --border: 28 18% 88%;
+  --input: 28 18% 88%;
+  --ring: 22 92% 52%;
+  --radius: 0.85rem;
+}
+
+.dark {
+  --background: 24 19% 7%;
+  --foreground: 30 20% 96%;
+  --card: 24 16% 10%;
+  --card-foreground: 30 20% 96%;
+  --popover: 24 16% 11%;
+  --popover-foreground: 30 20% 96%;
+
+  --brand: 24 93% 56%;
+  --brand-foreground: 24 40% 8%;
+  --maroon: 340 55% 48%;
+  --maroon-foreground: 0 0% 100%;
+
+  --primary: 24 93% 56%;
+  --primary-foreground: 24 45% 8%;
+  --secondary: 340 50% 44%;
+  --secondary-foreground: 0 0% 100%;
+
+  --muted: 24 12% 16%;
+  --muted-foreground: 30 10% 64%;
+  --accent: 24 32% 17%;
+  --accent-foreground: 28 92% 70%;
+
+  --destructive: 0 72% 56%;
+  --destructive-foreground: 0 0% 100%;
+  --success: 152 52% 48%;
+  --success-foreground: 150 40% 8%;
+  --warning: 38 92% 56%;
+  --warning-foreground: 36 60% 10%;
+  --info: 210 90% 64%;
+  --info-foreground: 210 40% 10%;
+
+  --border: 26 12% 19%;
+  --input: 26 12% 19%;
+  --ring: 24 93% 56%;
+}
+
+* {
+  border-color: hsl(var(--border));
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: "Inter", system-ui, sans-serif;
+  font-feature-settings: "rlig" 1, "calt" 1, "ss01" 1;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: hsl(var(--brand) / 0.85);
+  color: #fff;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.25);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: hsl(var(--brand) / 0.5); background-clip: content-box; }
+
+@layer components {
+  .gradient-text {
+    @apply bg-clip-text text-transparent;
+    background-image: linear-gradient(120deg, hsl(24 92% 52%), hsl(340 68% 38%));
+  }
+  .surface {
+    background-color: hsl(var(--card));
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius);
+  }
+  .glass {
+    background-color: hsl(var(--card) / 0.72);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid hsl(var(--border) / 0.8);
+  }
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold;
+  }
+  .btn-brand {
+    background-image: linear-gradient(135deg, hsl(var(--brand)), hsl(var(--maroon)));
+    @apply text-white font-bold transition-all;
+  }
+  .btn-brand:hover { filter: brightness(1.06); transform: translateY(-1px); }
+  .btn-brand:disabled { filter: grayscale(0.6) opacity(0.55); transform: none; cursor: not-allowed; }
+}
+
+/* Decorative ambient grid/glow used on the hero */
+.ambient-grid {
+  background-image:
+    radial-gradient(60% 50% at 80% -10%, hsl(var(--brand) / 0.14), transparent 70%),
+    radial-gradient(50% 50% at 0% 0%, hsl(var(--maroon) / 0.12), transparent 70%);
+}
