@@ -159,7 +159,7 @@ class TrustGovernanceAgent:
             .replace("{graph_links}", graph_links)
         
         logger.info("[Agent 6] Requesting Local LLM Executive Summary...")
-        summary = self.llm.route_to_local(prompt)
+        summary = self.llm.route_to_fast_llm(prompt)
         if summary:
             output.executive_summary = summary
         else:

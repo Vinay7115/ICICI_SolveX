@@ -2,7 +2,6 @@ import os
 import json
 import logging
 import requests
-import google.generativeai as genai
 from typing import Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -11,8 +10,8 @@ logger = logging.getLogger(__name__)
 class LLMService:
     """
     Hybrid LLM Router:
-    - route_to_gemini(): Handles JSON-enforced reasoning tasks using Google Gemini 2.5 Flash
-    - route_to_local(): Handles simple text summarization tasks using Ollama (Llama 3.2)
+    - route_to_gemini(): Handles JSON-enforced reasoning tasks using Google Vertex AI
+    - route_to_fast_llm(): Handles fast text summarization tasks using Groq (fallback to HuggingFace)
     """
 
     def __init__(self, redis_client=None):
@@ -23,16 +22,12 @@ class LLMService:
         # Track if daily Gemini quota is exhausted per model — switching models resets it
         self._gemini_quota_exhausted: dict = {}  # {model_name: bool}
 
-        # Gemini Config
+        # Gemini Config (Vertex AI)
         self.gemini_model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-        api_key = os.environ.get("GEMINI_API_KEY", "")
-        if api_key:
-            genai.configure(api_key=api_key)
-        self.gemini_client = genai.GenerativeModel(self.gemini_model_name)
 
-        # Local LLM Config (Ollama)
-        self.local_url = os.environ.get("LOCAL_LLM_URL", "http://localhost:11434/api/generate")
-        self.local_model = os.environ.get("LOCAL_LLM_MODEL", "llama3.2")
+        # Fast LLM Config (Groq/HF)
+        self.groq_model = os.environ.get("GROQ_MODEL_EXTRACT", "llama-3.1-8b-instant")
+        self.hf_model = os.environ.get("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
 
     def _cache_get(self, key: str) -> Optional[str]:
         if not self.redis:
@@ -78,20 +73,24 @@ class LLMService:
                 pass
 
         try:
-            from google.api_core import retry as google_retry
-            generation_config = genai.GenerationConfig(
+            import vertexai
+            from vertexai.generative_models import GenerativeModel, GenerationConfig
+            
+            project_id = os.environ.get("GCP_PROJECT_ID")
+            location = os.environ.get("GCP_LOCATION", "us-central1")
+            
+            if project_id:
+                vertexai.init(project=project_id, location=location)
+                
+            model = GenerativeModel(self.gemini_model_name)
+            generation_config = GenerationConfig(
                 response_mime_type="application/json" if enforce_json else "text/plain",
-                temperature=0.0,  # Deterministic
+                temperature=0.0,
             )
-            # Allow retries so 429 Rate Limits (15 RPM free tier) succeed after brief wait
-            response = self.gemini_client.generate_content(
+            
+            response = model.generate_content(
                 prompt,
-                generation_config=generation_config,
-                request_options={
-                    "retry": google_retry.Retry(
-                        initial=2.0, maximum=15.0, multiplier=2.0, deadline=60.0
-                    )
-                },
+                generation_config=generation_config
             )
             text_response = response.text.strip()
 
@@ -131,35 +130,53 @@ class LLMService:
                 print(f"DEBUG: Gemini API call failed: {e}")
             return None
 
-    def route_to_local(self, prompt: str) -> Optional[str]:
+    def route_to_fast_llm(self, prompt: str) -> Optional[str]:
         """
-        Sends prompt to local Ollama instance for simple text generation.
-        Gracefully returns None if local server is down.
+        Sends prompt to fast cloud LLM (Groq) with fallback to HuggingFace.
+        Gracefully returns None if all endpoints fail.
         """
         if self.mode == "disabled":
-            logger.info("[LLMService] LLM_MODE is disabled. Skipping Local LLM call.")
+            logger.info("[LLMService] LLM_MODE is disabled. Skipping fast LLM call.")
             return None
 
-        cache_key = f"llm:local:v1:{hash(prompt)}"
+        cache_key = f"llm:fast:v1:{hash(prompt)}"
         cached = self._cache_get(cache_key)
         if cached:
             return cached
+            
+        from openai import OpenAI
 
-        payload = {
-            "model": self.local_model,
-            "prompt": prompt,
-            "stream": False,
-            "options": {
-                "temperature": 0.3,
-            },
-        }
-
-        try:
-            response = requests.post(self.local_url, json=payload, timeout=120)  # 120s for long prompts
-            response.raise_for_status()
-            text_response = response.json().get("response", "").strip()
-            self._cache_set(cache_key, text_response)
-            return text_response
-        except Exception as e:
-            logger.error(f"[LLMService] Local LLM call failed (is Ollama running?): {e}")
-            return None
+        # 1. Try Groq First
+        groq_key = os.environ.get("GROQ_API_KEY")
+        if groq_key:
+            try:
+                client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=groq_key)
+                response = client.chat.completions.create(
+                    model=self.groq_model,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.3
+                )
+                text_response = response.choices[0].message.content.strip()
+                self._cache_set(cache_key, text_response)
+                return text_response
+            except Exception as e:
+                logger.warning(f"[LLMService] Groq fast LLM failed, falling back to HuggingFace: {e}")
+                
+        # 2. Try HuggingFace Fallback
+        hf_key = os.environ.get("HUGGINGFACE_API_KEY")
+        if hf_key:
+            try:
+                client = OpenAI(base_url="https://router.huggingface.co/v1", api_key=hf_key)
+                response = client.chat.completions.create(
+                    model=self.hf_model,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.3
+                )
+                text_response = response.choices[0].message.content.strip()
+                self._cache_set(cache_key, text_response)
+                return text_response
+            except Exception as e:
+                logger.error(f"[LLMService] HuggingFace fast LLM fallback failed: {e}")
+                
+        logger.error("[LLMService] All fast LLM endpoints failed or no API keys configured.")
+        return None

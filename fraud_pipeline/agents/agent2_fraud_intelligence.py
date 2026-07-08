@@ -520,7 +520,7 @@ class FraudIntelligenceAgent:
         # ── Step 9: Local LLM Human Explanation ──────────────────────────────
         local_prompt = self.local_prompt.replace("{list_of_anomalies}", ", ".join(reasons))
         logger.info("[Agent 2] Calling Local LLM for Anomaly Summary...")
-        explanation = self.llm.route_to_local(local_prompt)
+        explanation = self.llm.route_to_fast_llm(local_prompt)
         if explanation:
             state.anomaly_explanation = explanation
 

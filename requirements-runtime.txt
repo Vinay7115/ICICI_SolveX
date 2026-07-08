@@ -33,3 +33,7 @@ networkx>=3.0                # fraud — claim-evidence graph engine
 
 # Explainability report
 reportlab>=4.0
+
+# GCP Integration for Document AI & Vertex AI
+google-cloud-documentai>=2.28.1
+google-cloud-aiplatform>=1.52.0

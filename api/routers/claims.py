@@ -4667,6 +4667,81 @@ def pipeline_ocr_worker(worker_id: int) -> None:
             doc_type = job["doc_type"]
             filename = job["filename"]
             request_id = job["request_id"]
+
+            # === GCP Document AI Intercept for Pipeline ===
+            if doc_type in CHECKBOX_SECTION_DOC_TYPES and parse_bool_env("GCP_DOCUMENT_OCR_ENABLED", False):
+                try:
+                    from api.gcp_document_ai import process_document_inline
+                    from api.vertex_ai_client import extract_structured_data
+                    
+                    update_pipeline_doc(batch_id, doc_id, status="gcp_running", stage="ocr")
+                    print(f"[GCP OCR] Routing req={request_id} to Document AI...")
+                    file_mime = "application/pdf" if filename.lower().endswith(".pdf") else "image/jpeg"
+                    ocr_json = process_document_inline(job["file_bytes"], file_mime)
+                    
+                    # Synthesize pages_result for metadata calculator and frontend display
+                    gcp_fields = ocr_json.get("form_fields", [])
+                    avg_gcp_conf = sum(f.get("confidence", 0.0) for f in gcp_fields) / max(1, len(gcp_fields))
+                    gcp_pages = []
+                    full_text = ocr_json.get("text", "")
+                    page_count = max(1, ocr_json.get("page_count", 1))
+                    
+                    for i in range(page_count):
+                        # Dump all text into the first page for the frontend 'Raw OCR' tab
+                        page_text = full_text if i == 0 else ""
+                        gcp_pages.append({
+                            "page_num": i + 1,
+                            "full_clean_text": page_text,
+                            "full_conf_text": "",
+                            "words": [],
+                            "metrics": {
+                                "word_count": max(1, len(gcp_fields)) if i == 0 else 0,
+                                "overall_confidence": avg_gcp_conf * 100.0
+                            }
+                        })
+                    
+                    schema_key = DOC_TYPE_MAPPING.get(doc_type, "CLAIMANT_STATEMENT")
+                    target_schema = get_combined_schemas().get(schema_key, {})
+                    
+                    print(f"[GCP VERTEX AI] Extracting structured data for req={request_id}...")
+                    structured_data = extract_structured_data(ocr_json, target_schema)
+                    
+                    # Ensure document language is set properly if vertex AI missed it
+                    if not structured_data.get("document_language"):
+                        structured_data["document_language"] = "ENGLISH"
+                    
+                    structured_data = apply_backend_schema_metadata(
+                        structured_data,
+                        schema_key,
+                        filename,
+                        request_id,
+                        gcp_pages
+                    )
+                    
+                    update_pipeline_doc(
+                        batch_id,
+                        doc_id,
+                        status="queued_validation",
+                        stage="validation",
+                        result={"pages": gcp_pages, "gcp_ocr": True},
+                        llm_result={"success": True, "extracted_data": structured_data, "pipeline_metrics": {}},
+                        ocr_done_at=time.time(),
+                    )
+                    VALIDATION_QUEUE.put({
+                        "batch_id": batch_id,
+                        "doc_id": doc_id,
+                        "doc_type": doc_type,
+                        "filename": filename,
+                        "request_id": request_id,
+                        "ocr_result": {"pages": gcp_pages, "gcp_ocr": True},
+                        "extraction_result": {"success": True, "extracted_data": structured_data, "pipeline_metrics": {}},
+                    })
+                    print(f"[PIPELINE GCP DONE] worker={worker_id} req={request_id} doc={doc_type} -> validation_queue")
+                    continue
+                except Exception as e:
+                    print(f"[GCP OCR ERROR] req={request_id} error={e}. Falling back to local OCR...")
+            # ============================================
+
             update_pipeline_doc(batch_id, doc_id, status="ocr_running", stage="ocr")
             print(f"[PIPELINE OCR START] worker={worker_id} req={request_id} doc={doc_type} file={filename}")
             ocr_result = process_document_ocr_only(
@@ -4954,6 +5029,35 @@ def run_claims_ocr(
                     status_code=400,
                     detail=f"Unsupported MIME type '{file.content_type}' for extension '{file_extension}'.",
                 )
+
+    # === GCP Document AI Intercept ===
+    if doc_type == "CLAIMANT_STATEMENT_FORM" and parse_bool_env("GCP_DOCUMENT_OCR_ENABLED", False):
+        try:
+            from api.gcp_document_ai import process_document_inline
+            from api.vertex_ai_client import extract_structured_data
+            
+            print(f"[GCP OCR] Routing req={request_id} to Document AI...")
+            ocr_json = process_document_inline(file_bytes, file.content_type or "application/pdf")
+            
+            if not extract_json:
+                return JSONResponse({"success": True, "gcp_ocr": True, "filename": filename, "data": ocr_json})
+                
+            schema_key = DOC_TYPE_MAPPING.get(doc_type, "CLAIMANT_STATEMENT")
+            target_schema = get_combined_schemas().get(schema_key, {})
+            
+            print(f"[GCP VERTEX AI] Extracting structured data for req={request_id}...")
+            structured_data = extract_structured_data(ocr_json, target_schema)
+            
+            return JSONResponse({
+                "success": True,
+                "filename": filename,
+                "doc_type": doc_type,
+                "gcp_ocr": True,
+                "extracted_data": structured_data,
+            })
+        except Exception as e:
+            print(f"[GCP OCR ERROR] req={request_id} error={e}. Falling back to local OCR...")
+    # ==================================
 
     pages_result = []
     pdf_parallel_threshold_pages = max(1, parse_int_env("PDF_PARALLEL_THRESHOLD_PAGES", 1))

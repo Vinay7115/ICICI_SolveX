@@ -242,21 +242,36 @@ def validate_document(doc_type, extracted_data):
     low_confidence = []
 
     for field in config.get("critical", []):
-        val = get_nested_value(extracted_data, field) or {}
+        val = get_nested_value(extracted_data, field)
+        if isinstance(val, list):
+            if len(val) == 0:
+                missing_critical.append(field)
+            continue
+        val = val or {}
         if not val.get("value"):
             missing_critical.append(field)
         elif val.get("ocr_confidence", 100) < 60 or val.get("extraction_confidence", 1) < 0.6:
             low_confidence.append(field)
 
     for field in config.get("important", []):
-        val = get_nested_value(extracted_data, field) or {}
+        val = get_nested_value(extracted_data, field)
+        if isinstance(val, list):
+            if len(val) == 0:
+                missing_important.append(field)
+            continue
+        val = val or {}
         if not val.get("value"):
             missing_important.append(field)
 
     if doc_type == "CLAIMANT_STATEMENT_FORM":
         missing_bank = []
         for field in config.get("bank_critical", []):
-            val = get_nested_value(extracted_data, field) or {}
+            val = get_nested_value(extracted_data, field)
+            if isinstance(val, list):
+                if len(val) == 0:
+                    missing_bank.append(field)
+                continue
+            val = val or {}
             if not val.get("value"):
                 missing_bank.append(field)
         if len(missing_bank) >= 2:
