@@ -2059,6 +2059,82 @@ def run_json_extraction_from_pages(
         provider_override: Optional[str] = None,
     ):
         provider_label = provider_override or llm_provider or "unknown"
+        if provider_label == "groq" and len(groq_keys) > 0:
+            last_exc = None
+            for key_attempt in range(len(groq_keys)):
+                current_key = get_next_groq_key()
+                active_client = OpenAI(
+                    base_url="https://api.groq.com/openai/v1",
+                    api_key=current_key,
+                    timeout=llm_request_timeout_s,
+                    max_retries=0,
+                )
+                try:
+                    queue_started_at = time.time()
+                    with llm_request_lock:
+                        queue_ms = int((time.time() - queue_started_at) * 1000)
+                        if queue_ms > 50:
+                            print(
+                                f"[LLM QUEUE] req={request_id} doc={doc_type} provider={provider_label} "
+                                f"stage={stage} wait_ms={queue_ms} max_concurrency={LLM_MAX_CONCURRENCY}"
+                            )
+                        print(
+                            f"[LLM CALL START] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} key_attempt={key_attempt+1}/{len(groq_keys)}"
+                        )
+                        call_started_at = time.time()
+                        response = active_client.chat.completions.create(**kwargs)
+                        print(
+                            f"[LLM CALL DONE] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} ms={int((time.time() - call_started_at) * 1000)}"
+                        )
+                        return response
+                except Exception as call_exc:
+                    last_exc = call_exc
+                    print(
+                        f"[LLM ERROR] req={request_id} doc={doc_type} provider={provider_label} stage={stage} "
+                        f"key_attempt={key_attempt+1}/{len(groq_keys)} error={call_exc}"
+                    )
+            raise last_exc
+
+        if provider_label == "gemini" and len(gemini_keys) > 0:
+            last_exc = None
+            for key_attempt in range(len(gemini_keys)):
+                current_key = get_next_gemini_key()
+                active_client = OpenAI(
+                    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                    api_key=current_key,
+                    timeout=llm_request_timeout_s,
+                    max_retries=0,
+                )
+                try:
+                    queue_started_at = time.time()
+                    with llm_request_lock:
+                        queue_ms = int((time.time() - queue_started_at) * 1000)
+                        if queue_ms > 50:
+                            print(
+                                f"[LLM QUEUE] req={request_id} doc={doc_type} provider={provider_label} "
+                                f"stage={stage} wait_ms={queue_ms} max_concurrency={LLM_MAX_CONCURRENCY}"
+                            )
+                        print(
+                            f"[LLM CALL START] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} key_attempt={key_attempt+1}/{len(gemini_keys)}"
+                        )
+                        call_started_at = time.time()
+                        response = active_client.chat.completions.create(**kwargs)
+                        print(
+                            f"[LLM CALL DONE] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} ms={int((time.time() - call_started_at) * 1000)}"
+                        )
+                        return response
+                except Exception as call_exc:
+                    last_exc = call_exc
+                    print(
+                        f"[LLM ERROR] req={request_id} doc={doc_type} provider={provider_label} stage={stage} "
+                        f"key_attempt={key_attempt+1}/{len(gemini_keys)} error={call_exc}"
+                    )
+            raise last_exc
+
         total_attempts = llm_retry_count + 1
         for attempt in range(1, total_attempts + 1):
             try:
@@ -5291,8 +5367,84 @@ def run_claims_ocr(
         stage: str,
         provider_override: Optional[str] = None,
     ):
-        total_attempts = llm_retry_count + 1
         provider_label = provider_override or llm_provider or "unknown"
+        if provider_label == "groq" and len(groq_keys) > 0:
+            last_exc = None
+            for key_attempt in range(len(groq_keys)):
+                current_key = get_next_groq_key()
+                active_client = OpenAI(
+                    base_url="https://api.groq.com/openai/v1",
+                    api_key=current_key,
+                    timeout=llm_request_timeout_s,
+                    max_retries=0,
+                )
+                try:
+                    queue_started_at = time.time()
+                    with llm_request_lock:
+                        queue_ms = int((time.time() - queue_started_at) * 1000)
+                        if queue_ms > 50:
+                            print(
+                                f"[LLM QUEUE] req={request_id} doc={doc_type} provider={provider_label} "
+                                f"stage={stage} wait_ms={queue_ms} max_concurrency={LLM_MAX_CONCURRENCY}"
+                            )
+                        print(
+                            f"[LLM CALL START] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} key_attempt={key_attempt+1}/{len(groq_keys)}"
+                        )
+                        call_started_at = time.time()
+                        response = active_client.chat.completions.create(**kwargs)
+                        print(
+                            f"[LLM CALL DONE] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} ms={int((time.time() - call_started_at) * 1000)}"
+                        )
+                        return response
+                except Exception as call_exc:
+                    last_exc = call_exc
+                    print(
+                        f"[LLM ERROR] req={request_id} doc={doc_type} provider={provider_label} stage={stage} "
+                        f"key_attempt={key_attempt+1}/{len(groq_keys)} error={call_exc}"
+                    )
+            raise last_exc
+
+        if provider_label == "gemini" and len(gemini_keys) > 0:
+            last_exc = None
+            for key_attempt in range(len(gemini_keys)):
+                current_key = get_next_gemini_key()
+                active_client = OpenAI(
+                    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                    api_key=current_key,
+                    timeout=llm_request_timeout_s,
+                    max_retries=0,
+                )
+                try:
+                    queue_started_at = time.time()
+                    with llm_request_lock:
+                        queue_ms = int((time.time() - queue_started_at) * 1000)
+                        if queue_ms > 50:
+                            print(
+                                f"[LLM QUEUE] req={request_id} doc={doc_type} provider={provider_label} "
+                                f"stage={stage} wait_ms={queue_ms} max_concurrency={LLM_MAX_CONCURRENCY}"
+                            )
+                        print(
+                            f"[LLM CALL START] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} key_attempt={key_attempt+1}/{len(gemini_keys)}"
+                        )
+                        call_started_at = time.time()
+                        response = active_client.chat.completions.create(**kwargs)
+                        print(
+                            f"[LLM CALL DONE] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} ms={int((time.time() - call_started_at) * 1000)}"
+                        )
+                        return response
+                except Exception as call_exc:
+                    last_exc = call_exc
+                    print(
+                        f"[LLM ERROR] req={request_id} doc={doc_type} provider={provider_label} stage={stage} "
+                        f"key_attempt={key_attempt+1}/{len(gemini_keys)} error={call_exc}"
+                    )
+            raise last_exc
+
+        total_attempts = llm_retry_count + 1
         for attempt in range(1, total_attempts + 1):
             try:
                 queue_started_at = time.time()

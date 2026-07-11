@@ -152,17 +152,25 @@ def _build_policy_payload(
 
 def _policy_model_name() -> str:
     """Resolve the configured policy LLM model for log/metadata visibility."""
-    return os.getenv("POLICY_LLM_MODEL", os.getenv("LOCAL_LLM_MODEL", "llama3.2"))
+    return os.getenv("GROQ_POLICY_MODEL", os.getenv("POLICY_LLM_MODEL", "llama-3.3-70b-versatile"))
+
+
+def _policy_provider_name() -> str:
+    """Resolve active policy LLM provider."""
+    if any(os.getenv(f"GROQ_API_KEY_{i}") for i in range(1, 10)) or os.getenv("GROQ_API_KEY"):
+        return "groq"
+    return "gemini" if os.getenv("GEMINI_API_KEY") else "ollama"
 
 
 def classify_policy_error(exc: Exception) -> Dict[str, str]:
     """
     Map a policy-stage exception to an explicit, debuggable dependency category.
-    The instruction is emphatic: missing Ollama / FAISS index / model / API key
-    must be reported clearly, never hidden behind a generic 500.
     """
     text = f"{type(exc).__name__}: {exc}".lower()
     model = _policy_model_name()
+    if any(s in text for s in ("429", "rate limit", "quota", "ratelimit")):
+        return {"category": "llm_quota_exhausted",
+                "detail": f"All configured Groq/Gemini API keys exhausted or rate-limited. Underlying error: {exc}"}
     if any(s in text for s in ("connection refused", "connect", "11434", "max retries", "newconnectionerror", "failed to establish")):
         return {"category": "ollama_unreachable",
                 "detail": f"Ollama server not reachable (policy model '{model}', embeddings 'nomic-embed-text'). "
@@ -170,11 +178,10 @@ def classify_policy_error(exc: Exception) -> Dict[str, str]:
     if "index.pkl" in text or "faiss" in text or ("index not found" in text) or isinstance(exc, FileNotFoundError):
         return {"category": "policy_index_missing",
                 "detail": f"Policy FAISS index missing/incomplete (needs index.faiss + index.pkl). "
-                          f"Rebuild via `python -m policy_agent.rag_pipeline --build` (requires Ollama). Underlying error: {exc}"}
+                          f"Rebuild via `python -m policy_agent.rag_pipeline --build`. Underlying error: {exc}"}
     if "model" in text and ("not found" in text or "pull" in text):
         return {"category": "policy_model_missing",
-                "detail": f"Policy model '{model}' not available in Ollama. Run `ollama pull {model}` "
-                          f"and `ollama pull nomic-embed-text`. Underlying error: {exc}"}
+                "detail": f"Policy model '{model}' not available. Underlying error: {exc}"}
     if "api key" in text or "api_key" in text or "unauthorized" in text or "401" in text:
         return {"category": "api_key_missing",
                 "detail": f"Policy LLM provider rejected credentials. Underlying error: {exc}"}
@@ -221,6 +228,7 @@ def run_full_analysis_sync(request: Dict[str, Any]) -> Dict[str, Any]:
 
     # Base result always carries the (successful) fraud output. Policy is layered
     # on top and never erases it.
+    provider = _policy_provider_name()
     result: Dict[str, Any] = {
         "fraud_result": fraud_result,
         "policy_decision_report": None,
@@ -230,12 +238,12 @@ def run_full_analysis_sync(request: Dict[str, Any]) -> Dict[str, Any]:
         "meta": {
             "fraud_recommendation": package.final_recommendation,
             "fraud_escalation_required": package.escalation_required,
-            "policy_provider": f"ollama:{policy_model}",
-            "policy_embeddings": "ollama:nomic-embed-text",
+            "policy_provider": f"{provider}:{policy_model}",
+            "policy_embeddings": "huggingface:BAAI/bge-small-en-v1.5",
         },
     }
 
-    logger.info("[BRIDGE] claim=%s stage=policy_start provider=ollama:%s", claim_id, policy_model)
+    logger.info("[BRIDGE] claim=%s stage=policy_start provider=%s:%s", claim_id, provider, policy_model)
     try:
         from policy_agent.mock_data import get_initial_state
         from policy_agent.orchestrator import app as policy_app
