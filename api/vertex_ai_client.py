@@ -44,21 +44,13 @@ def _build_openapi_schema(target_schema: Dict[str, Any]) -> Dict[str, Any]:
         "properties": properties,
     }
 
-def extract_structured_data(ocr_json: Dict[str, Any], target_schema: Dict[str, Any]) -> Dict[str, Any]:
-    project_id = os.getenv("GCP_PROJECT_ID")
-    location = os.getenv("GCP_LOCATION", "us-central1")
-    
-    if not project_id:
-        raise ValueError("GCP_PROJECT_ID is missing in environment variables.")
-        
+def _run_extraction(ocr_json: Dict[str, Any], target_schema: Dict[str, Any], project_id: str, location: str) -> Dict[str, Any]:
     vertexai.init(project=project_id, location=location)
     model = GenerativeModel("gemini-2.5-flash")
     
-    # The backend schema is too large for Vertex AI's strict OpenAPI FSM generator,
-    # which causes a "400 too many states for serving" error.
-    # We rely on application/json mode and the strict prompt instructions instead.
     generation_config = GenerationConfig(
-        response_mime_type="application/json"
+        response_mime_type="application/json",
+        max_output_tokens=8192
     )
     
     prompt = f"""
@@ -85,7 +77,7 @@ def extract_structured_data(ocr_json: Dict[str, Any], target_schema: Dict[str, A
     3. CHECKBOXES & MULTIPLE CHOICE: For boolean fields, output true/false. For multiple-choice fields (e.g. ☑ Option A, ☐ Option B), extract ONLY the checked option text (the one with ☑ or [x]), entirely ignoring unchecked ones.
     4. DEPENDENCY LOGIC: If a boolean field (e.g. Hospitalization) is false, leave its dependent details strictly null. Do not hallucinate.
     5. INDIAN PREFIXES: S/O, D/O -> FatherName. W/O, H/O -> SpouseName. C/O -> GuardianName.
-    6. CONFIDENCE MATH: Set `ocr_confidence` (0-100) using the source OCR confidence. If the value is not found, set it to 0. If the value is found but OCR confidence is missing, set it to 50. Set `extraction_confidence` (0.0-1.0) based on extraction certainty, default to 0.0 if not found, or 0.5 if missing. NEVER use null for confidence scores!
+    6. CONFIDENCE MATH: Set `ocr_confidence` (0-100) by looking up the extracted words in the `conf_text` field (formatted as Word|Confidence) to find their exact OCR confidence. If the value is not found, set it to 0. If the value is found but OCR confidence is missing, set it to 50. Set `extraction_confidence` (0.0-1.0) based on extraction certainty, default to 0.0 if not found, or 0.5 if missing. NEVER use null for confidence scores!
     """
     
     safety_settings = {
@@ -97,7 +89,6 @@ def extract_structured_data(ocr_json: Dict[str, Any], target_schema: Dict[str, A
     try:
         response = model.generate_content(prompt, generation_config=generation_config, safety_settings=safety_settings)
         
-        # Check if response was blocked by safety filters
         if hasattr(response, "prompt_feedback") and response.prompt_feedback.block_reason:
             return {"error": f"Prompt blocked by safety filters: {response.prompt_feedback.block_reason}"}
             
@@ -114,6 +105,34 @@ def extract_structured_data(ocr_json: Dict[str, Any], target_schema: Dict[str, A
     except Exception as e:
         raw = getattr(response, "text", str(response)) if 'response' in locals() else ""
         return {"error": f"Failed to parse Gemini output: {str(e)}", "raw_output": raw}
+
+def extract_structured_data(ocr_json: Dict[str, Any], target_schema: Dict[str, Any]) -> Dict[str, Any]:
+    project_id = os.getenv("GCP_PROJECT_ID")
+    location = os.getenv("GCP_LOCATION", "us-central1")
+    
+    if not project_id:
+        raise ValueError("GCP_PROJECT_ID is missing in environment variables.")
+        
+    keys = list(target_schema.keys())
+    # The user suggested splitting the schema in half for large schemas to avoid cutoff
+    if len(keys) > 20:
+        mid = len(keys) // 2
+        schema_part1 = {k: target_schema[k] for k in keys[:mid]}
+        schema_part2 = {k: target_schema[k] for k in keys[mid:]}
+        
+        print("[GCP VERTEX AI] Schema is large. Running extraction in 2 chunks...")
+        result1 = _run_extraction(ocr_json, schema_part1, project_id, location)
+        if "error" in result1:
+            return result1
+            
+        result2 = _run_extraction(ocr_json, schema_part2, project_id, location)
+        if "error" in result2:
+            return result2
+            
+        result1.update(result2)
+        return result1
+    else:
+        return _run_extraction(ocr_json, target_schema, project_id, location)
 
 def generate_text_vertexai(prompt: str) -> str:
     project_id = os.getenv("GCP_PROJECT_ID")

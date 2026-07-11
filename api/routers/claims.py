@@ -2244,9 +2244,9 @@ def run_json_extraction_from_pages(
                     dc["value"] = None
                     dc["extraction_confidence"] = 0.0
 
-        if "LowConfidenceFields" not in payload:
+        if not isinstance(payload.get("LowConfidenceFields"), list):
             payload["LowConfidenceFields"] = []
-        if "UnmappedFields" not in payload:
+        if not isinstance(payload.get("UnmappedFields"), list):
             payload["UnmappedFields"] = []
         return apply_backend_schema_metadata(payload, schema_key, filename, request_id, pages_result)
 
@@ -3170,6 +3170,38 @@ def run_json_extraction_from_pages(
                 return None, None
             except Exception as fallback_exc:
                 print(f"[LLM FALLBACK ERROR] req={request_id} error={fallback_exc}")
+                try:
+                    from api.vertex_ai_client import generate_text_vertexai
+                    print(f"[LLM VERTEX FALLBACK] req={request_id} routing to Vertex AI.")
+                    vertex_start = time.time()
+                    
+                    vertex_resp = generate_text_vertexai(fallback_prompt or prompt)
+                    
+                    if vertex_resp:
+                        with fallback_state_lock:
+                            fallback_extraction_ms = (fallback_extraction_ms or 0) + int((time.time() - vertex_start) * 1000)
+                        
+                        fallback_data, fallback_validation, parse_error = parse_payload(
+                            vertex_resp,
+                            "vertex_ai",
+                            run_validation=run_validation,
+                        )
+                        if fallback_data is not None:
+                            if mutate_state:
+                                with fallback_state_lock:
+                                    llm_provider = "vertex_ai"
+                                    llm_model = "gemini-2.5-flash"
+                                    llm_fallback_used = True
+                                    llm_fallback_reason = reason
+                            print(f"[LLM VERTEX FALLBACK SUCCESS] req={request_id}")
+                            return fallback_data, None
+                        
+                        if mutate_state:
+                            llm_fallback_reason = f"vertex_fallback_{parse_error or 'validation_failed'}"
+                        return None, fallback_validation
+                except Exception as vertex_exc:
+                    print(f"[LLM VERTEX ERROR] req={request_id} error={vertex_exc}")
+
                 if mutate_state:
                     llm_fallback_reason = "cloud_fallback_error"
                 return None, None
@@ -4771,14 +4803,22 @@ def pipeline_ocr_worker(worker_id: int) -> None:
                     for i in range(page_count):
                         # Dump all text into the first page for the frontend 'Raw OCR' tab
                         page_text = full_text if i == 0 else ""
+                        
+                        gcp_page_words = []
+                        if "pages" in ocr_json and i < len(ocr_json["pages"]):
+                            gcp_page_words = ocr_json["pages"][i].get("words", [])
+                            
+                        page_conf = sum(w.get("confidence", 0.0) for w in gcp_page_words) / max(1, len(gcp_page_words))
+                            
                         gcp_pages.append({
                             "page_num": i + 1,
+                            "raw_text": page_text,
                             "full_clean_text": page_text,
                             "full_conf_text": "",
-                            "words": [],
+                            "words": gcp_page_words,
                             "metrics": {
-                                "word_count": max(1, len(gcp_fields)) if i == 0 else 0,
-                                "overall_confidence": avg_gcp_conf * 100.0
+                                "word_count": len(gcp_page_words),
+                                "overall_confidence": page_conf
                             }
                         })
                     
@@ -5711,9 +5751,9 @@ def run_claims_ocr(
                                 dc["value"] = None
                                 dc["extraction_confidence"] = 0.0
 
-                    if "LowConfidenceFields" not in payload:
+                    if not isinstance(payload.get("LowConfidenceFields"), list):
                         payload["LowConfidenceFields"] = []
-                    if "UnmappedFields" not in payload:
+                    if not isinstance(payload.get("UnmappedFields"), list):
                         payload["UnmappedFields"] = []
                     return apply_backend_schema_metadata(payload, schema_key, filename, request_id, pages_result)
 
@@ -5767,7 +5807,33 @@ def run_claims_ocr(
                         print(f"[LLM FALLBACK] provider=huggingface model={fallback_model} reason={reason}")
                         return fallback_data, None
                     except Exception as fallback_exc:
-                        print(f"HuggingFace fallback extraction failed: {fallback_exc}")
+                        print(f"[LLM FALLBACK ERROR] req={request_id} error={fallback_exc}")
+                        try:
+                            from api.vertex_ai_client import generate_text_vertexai
+                            print(f"[LLM VERTEX FALLBACK] req={request_id} routing to Vertex AI.")
+                            vertex_start = time.time()
+                            
+                            vertex_resp = generate_text_vertexai(prompt)
+                            
+                            if vertex_resp:
+                                fallback_extraction_ms = int((time.time() - vertex_start) * 1000)
+                                fallback_data, fallback_validation, parse_error = parse_payload(
+                                    vertex_resp,
+                                    "vertex_ai",
+                                    run_validation=True,
+                                )
+                                if fallback_data is not None:
+                                    llm_provider = "vertex_ai"
+                                    llm_model = "gemini-2.5-flash"
+                                    llm_fallback_used = True
+                                    llm_fallback_reason = reason
+                                    print(f"[LLM VERTEX FALLBACK SUCCESS] req={request_id}")
+                                    return fallback_data, None
+                                llm_fallback_reason = f"vertex_fallback_{parse_error or 'validation_failed'}"
+                                return None, fallback_validation
+                        except Exception as vertex_exc:
+                            print(f"[LLM VERTEX ERROR] req={request_id} error={vertex_exc}")
+
                         llm_fallback_reason = "cloud_fallback_error"
                         return None, None
 

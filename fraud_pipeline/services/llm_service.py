@@ -175,6 +175,19 @@ class LLMService:
             err_str = str(e)
             print(f"DEBUG: Exception in route_to_gemini (Gemini): {err_str}")
             logger.error(f"[LLMService] Gemini API call failed across all fallback keys: {e}")
+            try:
+                from api.vertex_ai_client import generate_text_vertexai
+                logger.info("[LLMService] Routing to Vertex AI fallback.")
+                vertex_text = generate_text_vertexai(prompt)
+                if enforce_json:
+                    result = self._extract_robust_json(vertex_text)
+                    self._cache_set(cache_key, json.dumps(result))
+                    return result
+                else:
+                    self._cache_set(cache_key, vertex_text)
+                    return vertex_text
+            except Exception as vertex_e:
+                logger.error(f"[LLMService] Vertex AI fallback also failed: {vertex_e}")
             return None
 
     def route_to_local(self, prompt: str) -> Optional[str]:
@@ -199,6 +212,14 @@ class LLMService:
             return text_response
         except Exception as e:
             logger.error(f"[LLMService] Gemini text call failed across all fallback keys: {e}")
+            try:
+                from api.vertex_ai_client import generate_text_vertexai
+                logger.info("[LLMService] Routing to Vertex AI fallback.")
+                vertex_text = generate_text_vertexai(prompt)
+                self._cache_set(cache_key, vertex_text)
+                return vertex_text
+            except Exception as vertex_e:
+                logger.error(f"[LLMService] Vertex AI fallback also failed: {vertex_e}")
             return None
 
     def route_to_fast_llm(self, prompt: str, enforce_json: bool = False) -> Optional[Any]:

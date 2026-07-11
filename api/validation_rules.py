@@ -15,7 +15,6 @@ REQUIRED_FIELDS = {
             "Claimant.PAN"
         ],
         "important": [
-            "Claimant.Gender",
             "Claimant.EmailId",
             "Claimant.Pincode",
             "Claimant.State",
@@ -248,7 +247,7 @@ def validate_document(doc_type, extracted_data):
                 missing_critical.append(field)
             continue
         val = val or {}
-        if not val.get("value"):
+        if val.get("value") is None or val.get("value") == "":
             missing_critical.append(field)
         elif val.get("ocr_confidence", 100) < 60 or val.get("extraction_confidence", 1) < 0.6:
             low_confidence.append(field)
@@ -260,7 +259,7 @@ def validate_document(doc_type, extracted_data):
                 missing_important.append(field)
             continue
         val = val or {}
-        if not val.get("value"):
+        if val.get("value") is None or val.get("value") == "":
             missing_important.append(field)
 
     if doc_type == "CLAIMANT_STATEMENT_FORM":
@@ -272,7 +271,7 @@ def validate_document(doc_type, extracted_data):
                     missing_bank.append(field)
                 continue
             val = val or {}
-            if not val.get("value"):
+            if val.get("value") is None or val.get("value") == "":
                 missing_bank.append(field)
         if len(missing_bank) >= 2:
             return build_error("BANK_DETAILS_UNCLEAR", doc_type, missing_bank, [])

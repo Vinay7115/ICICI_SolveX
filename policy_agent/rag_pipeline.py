@@ -7,6 +7,33 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
 from langchain_groq import ChatGroq
+from langchain_core.runnables import Runnable
+from langchain_core.messages import AIMessage, BaseMessage
+
+class VertexAIFallbackLLM(Runnable):
+    def invoke(self, input_messages, config=None, **kwargs):
+        from api.vertex_ai_client import generate_text_vertexai
+        prompt = ""
+        if isinstance(input_messages, str):
+            prompt = input_messages
+        elif isinstance(input_messages, list):
+            for msg in input_messages:
+                if isinstance(msg, BaseMessage):
+                    prompt += msg.content + "\n"
+                elif isinstance(msg, dict) and "content" in msg:
+                    prompt += msg["content"] + "\n"
+                elif isinstance(msg, str):
+                    prompt += msg + "\n"
+        else:
+            prompt = str(input_messages)
+            
+        print(f"[RAG POLICY] Routing to Vertex AI fallback...")
+        try:
+            vertex_resp = generate_text_vertexai(prompt.strip())
+            return AIMessage(content=vertex_resp)
+        except Exception as e:
+            print(f"[RAG POLICY] Vertex AI fallback failed: {e}")
+            raise e
 
 # ==========================================
 # 1. SETUP & INITIALIZATION
@@ -31,6 +58,10 @@ def get_groq_llm_with_fallback():
     model_name = "llama-3.3-70b-versatile" if raw_model in ("llama3.2", "llama3") else raw_model
 
     llms = [ChatGroq(temperature=0, model_name=model_name, api_key=key, max_retries=1) for key in groq_keys]
+    
+    # Ultimate fallback to Vertex AI
+    llms.append(VertexAIFallbackLLM())
+    
     return llms[0].with_fallbacks(llms[1:]) if len(llms) > 1 else llms[0]
 
 llm = get_groq_llm_with_fallback()
