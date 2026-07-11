@@ -21,19 +21,20 @@ app = FastAPI(
     docs_url="/docs"
 )
 
-# CORS configuration to allow local frontend access (supporting port 3000, 5173, and local subnets)
+from fastapi.responses import RedirectResponse
+
+# CORS configuration to allow local frontend access and Vercel deployments
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173"
-    ],
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.get("/")
+def read_root():
+    return RedirectResponse(url="/docs")
 
 # Mount Routers
 app.include_router(claims_router, prefix="/v1/claims", tags=["Claims"])
