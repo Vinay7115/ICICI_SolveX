@@ -1,7 +1,7 @@
 import os
 import json
 import vertexai
-from vertexai.generative_models import GenerativeModel, GenerationConfig
+from vertexai.generative_models import GenerativeModel, GenerationConfig, HarmCategory, HarmBlockThreshold
 from typing import Dict, Any
 
 def _build_openapi_schema(target_schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -73,16 +73,87 @@ def extract_structured_data(ocr_json: Dict[str, Any], target_schema: Dict[str, A
     
     RULES:
     1. STRICT SCHEMA MATCH: Output ONLY a valid JSON object exactly matching the TEMPLATE structure. Do not flatten objects.
-    2. NORMALIZATION: Dates as DD/MM/YYYY. Names in Title Case. PAN uppercase no spaces.
+    2. VALUE NORMALIZATION: 
+       - Dates: always output as DD/MM/YYYY. If only month/year visible, output MM/YYYY.
+       - Phone numbers: strip spaces and dashes, keep country code if present.
+       - Names: Title Case. Remove extra spaces.
+       - Boolean fields (Yes/No, checkboxes): output as true/false.
+       - Enum/checkbox fields: output the selected option label exactly as listed in the schema/options.
+       - PAN: uppercase, no spaces.
+       - Pincode: 6 digits as string, no spaces.
+       - Aadhaar: output masked if masked in source (XXXX XXXX 1234 format).
     3. CHECKBOXES & MULTIPLE CHOICE: For boolean fields, output true/false. For multiple-choice fields (e.g. ☑ Option A, ☐ Option B), extract ONLY the checked option text (the one with ☑ or [x]), entirely ignoring unchecked ones.
     4. DEPENDENCY LOGIC: If a boolean field (e.g. Hospitalization) is false, leave its dependent details strictly null. Do not hallucinate.
     5. INDIAN PREFIXES: S/O, D/O -> FatherName. W/O, H/O -> SpouseName. C/O -> GuardianName.
-    6. CONFIDENCE: Set `ocr_confidence` (0-100) using the source OCR confidence. Set `extraction_confidence` (0.0-1.0) based on extraction certainty.
+    6. CONFIDENCE MATH: Set `ocr_confidence` (0-100) using the source OCR confidence. If the value is not found, set it to 0. If the value is found but OCR confidence is missing, set it to 50. Set `extraction_confidence` (0.0-1.0) based on extraction certainty, default to 0.0 if not found, or 0.5 if missing. NEVER use null for confidence scores!
     """
     
-    response = model.generate_content(prompt, generation_config=generation_config)
-    
+    safety_settings = {
+        HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_NONE,
+        HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_NONE,
+        HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_NONE,
+        HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_NONE,
+    }
     try:
-        return json.loads(response.text.strip())
+        response = model.generate_content(prompt, generation_config=generation_config, safety_settings=safety_settings)
+        
+        # Check if response was blocked by safety filters
+        if hasattr(response, "prompt_feedback") and response.prompt_feedback.block_reason:
+            return {"error": f"Prompt blocked by safety filters: {response.prompt_feedback.block_reason}"}
+            
+        text = response.text.strip()
+        if text.startswith("```json"):
+            text = text[7:]
+        if text.startswith("```"):
+            text = text[3:]
+        if text.endswith("```"):
+            text = text[:-3]
+        text = text.strip()
+        
+        return json.loads(text)
     except Exception as e:
-        return {"error": f"Failed to parse Gemini output: {str(e)}", "raw_output": response.text}
+        raw = getattr(response, "text", str(response)) if 'response' in locals() else ""
+        return {"error": f"Failed to parse Gemini output: {str(e)}", "raw_output": raw}
+
+def generate_text_vertexai(prompt: str) -> str:
+    project_id = os.getenv("GCP_PROJECT_ID")
+    location = os.getenv("GCP_LOCATION", "us-central1")
+    if not project_id:
+        raise ValueError("GCP_PROJECT_ID is missing in environment variables.")
+        
+    import time
+    max_retries = 3
+    for attempt in range(max_retries):
+        try:
+            vertexai.init(project=project_id, location=location)
+            model = GenerativeModel("gemini-2.5-flash")
+            generation_config = GenerationConfig(response_mime_type="application/json")
+            safety_settings = {
+                HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_NONE,
+                HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_NONE,
+                HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_NONE,
+                HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_NONE,
+            }
+            response = model.generate_content(prompt, generation_config=generation_config, safety_settings=safety_settings)
+            
+            if hasattr(response, "prompt_feedback") and response.prompt_feedback.block_reason:
+                raise ValueError(f"Prompt blocked by safety filters: {response.prompt_feedback.block_reason}")
+                
+            text = response.text.strip()
+            if text.startswith("```json"):
+                text = text[7:]
+            if text.startswith("```"):
+                text = text[3:]
+            if text.endswith("```"):
+                text = text[:-3]
+            return text.strip()
+            
+        except Exception as e:
+            if "429" in str(e) or "quota" in str(e).lower():
+                if attempt < max_retries - 1:
+                    print(f"Vertex AI 429 Quota Exceeded. Retrying in {5 * (attempt + 1)} seconds...")
+                    time.sleep(5 * (attempt + 1))
+                    continue
+            if "credentials" in str(e).lower() or "auth" in str(e).lower() or "defaultcredentials" in str(e).lower():
+                raise ValueError(f"Vertex AI Authentication Failed: Please check GOOGLE_APPLICATION_CREDENTIALS in your .env file. Underlying error: {str(e)}")
+            raise e

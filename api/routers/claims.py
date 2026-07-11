@@ -2384,6 +2384,8 @@ def run_json_extraction_from_pages(
             return current
 
         for idx, payload in enumerate(payloads):
+            if payload is None:
+                continue
             chunk = chunks[idx] if idx < len(chunks) else {}
             merged = merge_node("", merged, payload, chunk)
 
@@ -3241,8 +3243,10 @@ def run_json_extraction_from_pages(
                             "fallback": True,
                         }
                     if fallback_validation is not None:
-                        raise ValueError(f"chunk validation failed: {fallback_validation}")
-                raise ValueError(f"chunk parse failed: {parse_error or 'unknown'}")
+                        print(f"chunk validation failed: {fallback_validation}")
+                        return {"index": chunk.get("index"), "payload": None, "fallback": True, "error": fallback_validation}
+                print(f"Chunk parsing failed: {parse_error or 'unknown'}")
+                return {"index": chunk.get("index"), "payload": None, "fallback": False, "error": parse_error}
             except Exception as primary_exc:
                 if fallback_enabled and not fallback_attempted:
                     fallback_data, fallback_validation = try_cloud_fallback(
@@ -3263,8 +3267,10 @@ def run_json_extraction_from_pages(
                             "fallback": True,
                         }
                     if fallback_validation is not None:
-                        raise ValueError(f"chunk validation failed: {fallback_validation}") from primary_exc
-                raise
+                        print(f"chunk fallback validation failed: {fallback_validation}")
+                        return {"index": chunk.get("index"), "payload": None, "fallback": True, "error": fallback_validation}
+                print(f"Chunk extraction failed with exception: {primary_exc}")
+                return {"index": chunk.get("index"), "payload": None, "fallback": fallback_attempted, "error": str(primary_exc)}
 
         if (
             total_token_estimate > chunk_threshold
