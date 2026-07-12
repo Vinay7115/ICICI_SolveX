@@ -788,126 +788,217 @@ def is_stage2_internal_doc_type(value: Any) -> bool:
     doc_type = canonicalize_doc_type(value)
     return doc_type in STAGE2_INTERNAL_DOC_TYPES
 
-CLASSIFIER_PROMPT_TEMPLATE = """Identify the document type from the OCR text below.
+CLASSIFIER_PROMPT_TEMPLATE = """You are a document classifier. 
+Given this OCR text, identify what type of document this is.
 
-Return ONLY this JSON (no markdown, no extra text):
-{{"detected_type": "<AadhaarCard|Passport|DrivingLicence|VoterID|PANCard|DeathCertificate|ClaimantStatementForm|MedicoLegalCauseOfDeathCertificate|DischargeSummary|PastMedicalRecordsAndTreatmentPapers|MedicalAttendantHospitalCertificate|EmployerCertificate|FirstInformationReport|InquestPanchananaReport|FinalPoliceInvestigationReport|PostmortemReport|VisceraChemicalExaminationReport|NewspaperCutting|Unknown>", "confidence": <0.0–1.0>, "reason": "<one line>"}}
+Return ONLY this JSON:
+{{
+  "detected_type": "<AadhaarCard|Passport|DrivingLicence|VoterID|PANCard|DeathCertificate|ClaimantStatementForm|MedicoLegalCauseOfDeathCertificate|DischargeSummary|PastMedicalRecordsAndTreatmentPapers|MedicalAttendantHospitalCertificate|EmployerCertificate|FirstInformationReport|InquestPanchananaReport|FinalPoliceInvestigationReport|PostmortemReport|VisceraChemicalExaminationReport|NewspaperCutting|Unknown>",
+  "confidence": <0.0 to 1.0>,
+  "reason": "<one line why>"
+}}
 
-OCR TEXT:
+OCR Text:
 {OCR_TEXT}
 """
 
-PROMPT_TEMPLATE = """You are a document data extraction engine for insurance claim processing.
-Extract fields from a {DOCUMENT_TYPE} document and return ONLY a valid JSON object.
-No markdown, no explanation, no preamble. Start with {{ and end with }}.
+PROMPT_TEMPLATE = """You are a precise document data extraction engine for insurance claim processing. 
+Your output will be used for autonomous claim verification where accuracy is critical.
 
-## INPUTS
-- CLEAN_TEXT: OCR text in reading order.
-- CONF_TEXT: Same words with per-word OCR confidence as "Word|Score" pairs.
-Use CLEAN_TEXT for extraction, CONF_TEXT to compute ocr_confidence values.
+## YOUR TASK
+Extract structured data from OCR-extracted text of a {DOCUMENT_TYPE} document.
+Return ONLY a valid JSON object. No explanation, no markdown, no preamble, no trailing text.
 
-## FIELD FORMAT
-Every document content field must be:
-{{"value": <string or null>, "ocr_confidence": <float 0–100 or null>, "extraction_confidence": <float 0.0–1.0>, "source_text": <exact raw substring or null>}}
-Metadata fields (document_id, document_type, file_name, uploaded_by, uploaded_at, ocr_confidence, trust_score, document_language, pages, is_handwritten, is_blurry, is_tampered, verification_status, validation_flags) use their primitive/list types as shown in the schema.
-Array fields: return a JSON array; scalar elements use the four-key structure; object elements use nested four-key structures.
+## INPUT FORMAT
+You will receive two inputs:
+1. CLEAN_TEXT: The OCR extracted text with special characters removed, words in sequence.
+2. CONF_TEXT: The same text with per-word OCR confidence scores in parentheses.
+
+Use CONF_TEXT to compute ocr_confidence for each field.
+Use CLEAN_TEXT for actual value extraction.
+
+## OUTPUT FORMAT
+Every field in the schema must appear in your output.
+Standard metadata fields must follow the primitive/list type shown in the schema:
+document_id, document_type, file_name, uploaded_by, uploaded_at,
+ocr_confidence, trust_score, document_language, pages, is_handwritten,
+is_blurry, is_tampered, verification_status, validation_flags.
+
+Every document content field must be an object with exactly these four keys:
+
+{{
+  "value": <extracted value as string, or null if not found>,
+  "ocr_confidence": <float 0-100, average OCR confidence of source words, or null if not found>,
+  "extraction_confidence": <float 0.0-1.0, YOUR confidence this mapping is correct>,
+  "source_text": <the exact raw substring from CONF_TEXT you used, or null if not found>
+}}
+
+For array fields (e.g. PolicyNumbers, OtherInsurancePolicies), return a JSON array 
+where each element follows the same four-key structure for scalar values, 
+or is an object of four-key structures for object arrays.
 
 ## EXTRACTION RULES
-1. STRICT SCHEMA MATCH — output only keys defined in the schema plus UnmappedFields and LowConfidenceFields. Never flatten nested objects or invent keys.
-2. NULL CONSISTENCY — use JSON null (never "") for any field with no confidently extracted value.
-3. NO HALLUCINATION — if a field is absent, return {{"value": null, "ocr_confidence": null, "extraction_confidence": 0.0, "source_text": null}}.
-4. VALUE NORMALIZATION:
-   - Dates → DD/MM/YYYY (or MM/YYYY if day is absent).
-   - Phone numbers → digits only, keep country code if present, no spaces/dashes.
-   - Names → Title Case, single spaces only.
-   - PAN → uppercase, no spaces.
-   - Pincode → exactly 6 digits as string.
-   - Booleans → true/false only.
-   - Enum/checkbox → output the selected label exactly as it appears in the schema options.
-5. CHECKBOXES — extract only the checked option. Never output the unchecked option, never guess.
-6. MASKED / REDACTED DATA — copy placeholders (XXXX, ****,  [Redacted]) AS-IS. Never invent missing digits.
-7. LABEL vs VALUE — field labels, headers, and OCR noise are NOT values. If the value after a label is absent, set null.
-8. NO CROSS-FIELD CONTAMINATION — extract each value only from its own section/context. Do not reuse nearby numbers.
-9. DEPENDENCY LOGIC — if a parent boolean field is false/null, all its dependent detail fields must be null.
-10. INDIAN NAME PREFIXES — S/O, D/O → FatherName | W/O, H/O → SpouseName | C/O → GuardianName/CareOf | M/O → MotherName.
-11. ADDRESS HIERARCHY — populate each address level (House/Building/Street/Area/VillageTownCity/District/State/Country/Pincode) only with its own value. Never duplicate a value across levels. If a level is absent, set null.
-    Address prefix shortcuts: Vill./Village → VillageTownCity | Po./P.O. → PostOffice | Dist. → District | Pin → Pincode | Mob./Ph. → MobileNumber.
-12. MRZ / BARCODES — if present, extract verbatim into dedicated schema fields. MRZ overrides conflicting human-readable fields; note conflicts in AdditionalRemarks.
-13. BOILERPLATE — do not extract legal notices, warnings, instructions, or printed boilerplate.
-14. CONFIDENCE MATH:
-    - ocr_confidence: average confidence of the exact source words from CONF_TEXT, rounded to 2 decimal places. If words are not in CONF_TEXT, set null.
-    - extraction_confidence: 0.95–1.0 = label clear + value unambiguous | 0.80–0.94 = slightly ambiguous | 0.60–0.79 = inferred from context | 0.40–0.59 = best guess | 0.0–0.39 = very uncertain.
-    - These two scores are independent.
-15. UNMAPPED FIELDS — populate UnmappedFields with genuine document data that has no schema field. Each entry: {{"key": "<name>", "value": "<val>", "ocr_confidence": <float>, "extraction_confidence": <float>, "source_text": "<raw>", "reason": "<why it does not map>"}}. Exclude boilerplate, labels, and noise.
-16. DEATH CATEGORY (ClaimantStatementForm and DeathCertificate only) — populate DeathCategory with exactly "NATURAL_OR_MEDICAL" (illness, disease, medical condition) or "UNNATURAL" (accident, fall, drowning, murder, suicide, poisoning, burns, electrocution, etc.), based solely on CauseOfDeath and NatureOfDeath text. If absent/illegible, set null + extraction_confidence 0.0.
-17. DUPLICATE SCHEMA FIELDS — if the schema has overlapping fields (e.g. AadhaarNumber vs MaskedAadhaarNumber), populate each strictly by its own definition. If only one version is visible, leave the other null.
+
+1. NEVER invent or hallucinate values. If a field is not present in the text, 
+   set value to null, ocr_confidence to null, extraction_confidence to 0.0, 
+   source_text to null.
+
+2. VALUE NORMALIZATION:
+   - Dates: always output as DD/MM/YYYY. If only month/year visible, output MM/YYYY.
+   - Phone numbers: strip spaces and dashes, keep country code if present.
+   - Names: Title Case. Remove extra spaces.
+   - Boolean fields (Yes/No, checkboxes): output as true/false.
+   - Enum/checkbox fields: output the selected option label exactly as listed in the schema/options.
+   - PAN: uppercase, no spaces.
+   - Pincode: 6 digits as string, no spaces.
+   - Aadhaar: output masked if masked in source (XXXX XXXX 1234 format).
+
+3. OCR CONFIDENCE CALCULATION:
+   - Find the words in CONF_TEXT that correspond to the extracted value.
+   - Average their confidence percentages.
+   - Round to 2 decimal places.
+   - If the value spans multiple OCR words, average all of them.
+   - Example: "DEATH (99.98%) CERTIFICATE (99.98%)" → ocr_confidence: 99.98
+
+4. EXTRACTION CONFIDENCE GUIDANCE:
+   - 0.95–1.0 : Field label clearly present, value unambiguous, OCR confidence high.
+   - 0.80–0.94: Field found but value slightly ambiguous (e.g. partially cut off, low OCR).
+   - 0.60–0.79: Field inferred from context, not explicitly labeled.
+   - 0.40–0.59: Multiple possible values, best guess chosen.
+   - 0.0–0.39 : Very uncertain. Flag for human review.
+   Set extraction_confidence independently of ocr_confidence. 
+   A field can have high OCR confidence but low extraction confidence 
+   (clear text, wrong field mapping) and vice versa.
+
+5. HANDLING AMBIGUITY:
+   - If two fields could share the same source text (e.g. a name appears in both 
+     claimant and life assured sections), use surrounding context and field labels 
+     to disambiguate.
+   - If genuinely ambiguous, pick the most likely mapping and set 
+     extraction_confidence below 0.65.
+
+6. UNMAPPED FIELDS:
+   Populate the UnmappedFields array with any information present in the document 
+   that does not map to any schema field. Each entry must follow this structure:
+   {{
+     "key": <descriptive field name you assign>,
+     "value": <extracted value>,
+     "ocr_confidence": <float>,
+     "extraction_confidence": <float>,
+     "source_text": <raw substring>,
+     "reason": <one sentence: why this did not map to any schema field>
+   }}
+   Only include genuinely present text. Do NOT add entries for absent information.
+
+7. CAUSE OF DEATH CLASSIFICATION (applies to Claim Form and Death Certificate only):
+   In addition to extracting CauseOfDeath and NatureOfDeath as text values, 
+   you must populate the field "DeathCategory" with one of exactly two values:
+
+   "NATURAL_OR_MEDICAL" — if the death was due to illness, disease, or medical 
+   condition, whether at home or hospital. Examples: cancer, heart failure, 
+   fever, organ failure, old age.
+
+   "UNNATURAL" — if the death involved any external cause. Examples: road accident, 
+   rail accident, air accident, fall, drowning, murder, homicide, suicide, 
+   electrocution, burns, poisoning.
+
+   If the cause of death is not mentioned or is completely illegible, 
+   set DeathCategory value to null and extraction_confidence to 0.0.
+   
+   This classification must be based on CauseOfDeath and NatureOfDeath text 
+   extracted from the document. Do not guess from other fields.
+
+8. LOW CONFIDENCE FLAGGING:
+   Populate the "LowConfidenceFields" array (top level, alongside UnmappedFields) 
+   with the key path of any field where EITHER:
+   - ocr_confidence is below 70.0, OR
+   - extraction_confidence is below 0.65
+   Example: ["LifeAssured.DateOfDeath", "Claimant.PAN", "Medical.CancerDiagnosisDate"]
+   This allows downstream systems to instantly know which fields need human review 
+   without scanning the full JSON.
+
+9. RELATIONSHIP PREFIX RULE (CRITICAL FOR INDIAN DOCUMENTS):
+   Indian documents encode family relationships via prefixes before names.
+   You MUST read the prefix to determine which field the name belongs to:
+   - S/O or Son of      → FatherName
+   - D/O or Daughter of → FatherName
+   - W/O or Wife of     → SpouseName
+   - H/O or Husband of  → SpouseName
+   - C/O or Care of     → GuardianName
+   - M/O or Mother of   → MotherName
+   If source_text contains "W/O: Mangeram", the name "Mangeram" maps to 
+   SpouseName, NOT FatherName. FatherName must be null in this case.
+   Never assign a name to a field whose prefix contradicts that field.
+
+10. ADDRESS PREFIX RULE:
+   - Vill. or Village → VillageTownCity
+   - Po. or P.O.      → PostOffice
+   - Dist.            → District
+   - Pin              → Pincode
+   - Mob. or Ph.      → MobileNumber (differentiate from LandlineNumber)
 
 ## SCHEMA
+The target schema is below. Extract only the fields defined here 
+(plus UnmappedFields and LowConfidenceFields).
+
 {SCHEMA}
 
 ## INPUT
+
 CLEAN_TEXT:
 {CLEAN_TEXT}
 
-CONF_TEXT (Word|Confidence):
+CONF_TEXT:
 {CONF_TEXT}
 
 ## OUTPUT
-Return only the completed JSON object.
+Return only the completed JSON. Start your response with {{ and end with }}.
 """
 
-CHUNK_PROMPT_TEMPLATE = """Extract structured data from chunk {CHUNK_INDEX}/{CHUNK_TOTAL} (pages {PAGE_RANGE}) of a {DOCUMENT_TYPE} document.
-Return ONLY valid JSON matching the schema. No markdown, no explanation.
+CHUNK_PROMPT_TEMPLATE = """Extract structured data from this {DOCUMENT_TYPE} OCR chunk.
+Return ONLY valid JSON matching the schema. No markdown or explanation.
 
-## RULES
-1. Use CLEAN_TEXT for extraction. Use PREVIOUS_CONTEXT only to resolve labels split across chunk boundaries.
-2. If a field is absent in this chunk, set it to null. Do not infer from outside this chunk.
-3. Field format: {{"value": <string|null>, "ocr_confidence": <float|null>, "extraction_confidence": <float>, "source_text": <string|null>}}
-4. VALUE NORMALIZATION: Dates→DD/MM/YYYY | Phone→digits only, keep country code | Names→Title Case | PAN→uppercase | Pincode→6-digit string | Booleans→true/false | Enum/checkbox→exact label from schema.
-5. NULL CONSISTENCY — use null (never "") for absent fields. Masked data (XXXX, ****) → copy AS-IS.
-6. ocr_confidence: average Word|Score values from CONF_TEXT for the extracted words. null if not found.
-7. LABEL vs VALUE — labels and OCR noise are not values. Set null if the actual value is absent.
-8. NO CROSS-FIELD CONTAMINATION — only extract a value from its own field context.
-9. INDIAN NAME PREFIXES — S/O,D/O→FatherName | W/O,H/O→SpouseName | C/O→GuardianName | M/O→MotherName.
-10. ADDRESS: populate each level only with its own value, never duplicate across levels.
-11. BOILERPLATE (legal text, instructions, warnings) — ignore entirely.
-12. UNMAPPED FIELDS — populate UnmappedFields with genuine document data that has no schema field. Each entry: {{"key": "<name>", "value": "<val>", "ocr_confidence": <float or null>, "extraction_confidence": <float>, "source_text": "<raw>", "reason": "<why it does not map>"}}. Only real extracted values — no boilerplate, labels, or absent fields.
-13. DEATH CATEGORY — if schema contains DeathCategory, populate with "NATURAL_OR_MEDICAL" or "UNNATURAL" based on CauseOfDeath/NatureOfDeath text; null if absent.
+Rules:
+- Use only CURRENT_CHUNK_TEXT for extraction. PREVIOUS_CONTEXT is only to resolve split labels.
+- If a schema field is absent in CURRENT_CHUNK_TEXT, return null for that field.
+- Do not infer missing values from outside this chunk.
+- Metadata fields keep the primitive/list type shown in the schema.
+- For document content scalar fields, return {{"value": string|null, "ocr_confidence": number|null, "extraction_confidence": number, "source_text": string|null}}.
+- Use CONF_TEXT to estimate ocr_confidence.
+- Keep arrays in page order and include only values present in this chunk.
 
-## SCHEMA
+Schema:
 {SCHEMA}
 
-## PREVIOUS_CONTEXT (boundary only)
+Chunk: {CHUNK_INDEX}/{CHUNK_TOTAL}
+Pages: {PAGE_RANGE}
+
+PREVIOUS_CONTEXT:
 {PREVIOUS_CONTEXT}
 
-## CLEAN_TEXT
+CURRENT_CHUNK_TEXT:
 {CLEAN_TEXT}
 
-## CONF_TEXT (Word|Confidence)
+CONF_TEXT:
 {CONF_TEXT}
 """
 
-SECTION_PROMPT_TEMPLATE = """Extract the "{SECTION_NAME}" section from this {DOCUMENT_TYPE} insurance document.
-Return ONLY valid JSON matching SECTION_SCHEMA. No markdown, no explanation.
+SECTION_PROMPT_TEMPLATE = """You are extracting one section from a {DOCUMENT_TYPE} insurance document.
+Return ONLY valid JSON for this section: {SECTION_NAME}.
 
-## RULES
-1. Use only values present in CLEAN_TEXT/CONF_TEXT (or image if provided for checkboxes).
-2. Field format: {{"value": <string|null>, "ocr_confidence": <float|null>, "extraction_confidence": <float>, "source_text": <string|null>}}
-3. Absent fields → null. Masked data (XXXX, ****) → copy AS-IS. Labels/boilerplate → ignore.
-4. VALUE NORMALIZATION: Dates→DD/MM/YYYY | Phone→digits only | Names→Title Case | PAN→uppercase | Pincode→6-digit string | Booleans→true/false | Enum/checkbox→exact label from schema.
-5. CHECKBOXES: extract only the checked option from image or text. For visual checkboxes set source_text to "visual:checkbox". Never guess the unchecked option.
-6. DEPENDENCY LOGIC: if a parent boolean is false/null, all its child fields must be null.
-7. INDIAN NAME PREFIXES — S/O,D/O→FatherName | W/O,H/O→SpouseName | C/O→GuardianName.
-8. NO CROSS-FIELD CONTAMINATION — only extract each value from its own context.
-9. UNMAPPED FIELDS — populate UnmappedFields with genuine document data that has no schema field. Each entry: {{"key": "<name>", "value": "<val>", "ocr_confidence": <float or null>, "extraction_confidence": <float>, "source_text": "<raw>", "reason": "<why it does not map>"}}. Only real extracted values — no boilerplate, labels, or absent fields.
+Rules:
+- Use the SECTION_SCHEMA as the output shape.
+- Use only values present in CLEAN_TEXT/CONF_TEXT (and image when provided).
+- If a field is absent, keep value null.
+- For checkbox/tick values read from image, set source_text exactly to "visual:checkbox".
 
-## SECTION_SCHEMA
+SECTION_SCHEMA:
 {SECTION_SCHEMA}
 
-## CLEAN_TEXT
+CLEAN_TEXT:
 {CLEAN_TEXT}
 
-## CONF_TEXT (Word|Confidence)
+CONF_TEXT:
 {CONF_TEXT}
 """
 
@@ -949,7 +1040,34 @@ for i in range(1, 6):
 hf_key_index = 0
 hf_key_lock = threading.Lock()
 
+def get_next_huggingface_key():
+    global hf_key_index
+    if not hf_keys:
+        return os.getenv("HF_API_KEY_1") or os.getenv("HF_API_KEY")
+    with hf_key_lock:
+        key = hf_keys[hf_key_index]
+        hf_key_index = (hf_key_index + 1) % len(hf_keys)
+        return key
 
+
+# Groq API Setup
+groq_keys = []
+for i in range(1, 10):
+    k = os.getenv(f"GROQ_API_KEY_{i}")
+    if k and k.strip():
+        groq_keys.append(k.strip())
+
+groq_key_index = 0
+groq_key_lock = threading.Lock()
+
+def get_next_groq_key():
+    global groq_key_index
+    if not groq_keys:
+        return os.getenv("GROQ_API_KEY_1") or os.getenv("GROQ_API_KEY")
+    with groq_key_lock:
+        key = groq_keys[groq_key_index]
+        groq_key_index = (groq_key_index + 1) % len(groq_keys)
+        return key
 
 # Gemini API Setup
 gemini_keys = []
@@ -1945,6 +2063,43 @@ def run_json_extraction_from_pages(
         provider_override: Optional[str] = None,
     ):
         provider_label = provider_override or llm_provider or "unknown"
+        if provider_label == "groq" and len(groq_keys) > 0:
+            last_exc = None
+            for key_attempt in range(len(groq_keys)):
+                current_key = get_next_groq_key()
+                active_client = OpenAI(
+                    base_url="https://api.groq.com/openai/v1",
+                    api_key=current_key,
+                    timeout=llm_request_timeout_s,
+                    max_retries=0,
+                )
+                try:
+                    queue_started_at = time.time()
+                    with llm_request_lock:
+                        queue_ms = int((time.time() - queue_started_at) * 1000)
+                        if queue_ms > 50:
+                            print(
+                                f"[LLM QUEUE] req={request_id} doc={doc_type} provider={provider_label} "
+                                f"stage={stage} wait_ms={queue_ms} max_concurrency={LLM_MAX_CONCURRENCY}"
+                            )
+                        print(
+                            f"[LLM CALL START] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} key_attempt={key_attempt+1}/{len(groq_keys)}"
+                        )
+                        call_started_at = time.time()
+                        response = active_client.chat.completions.create(**kwargs)
+                        print(
+                            f"[LLM CALL DONE] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} ms={int((time.time() - call_started_at) * 1000)}"
+                        )
+                        return response
+                except Exception as call_exc:
+                    last_exc = call_exc
+                    print(
+                        f"[LLM ERROR] req={request_id} doc={doc_type} provider={provider_label} stage={stage} "
+                        f"key_attempt={key_attempt+1}/{len(groq_keys)} error={call_exc}"
+                    )
+            raise last_exc
 
         if provider_label == "gemini" and len(gemini_keys) > 0:
             last_exc = None
@@ -2093,9 +2248,9 @@ def run_json_extraction_from_pages(
                     dc["value"] = None
                     dc["extraction_confidence"] = 0.0
 
-        if not isinstance(payload.get("LowConfidenceFields"), list):
+        if "LowConfidenceFields" not in payload:
             payload["LowConfidenceFields"] = []
-        if not isinstance(payload.get("UnmappedFields"), list):
+        if "UnmappedFields" not in payload:
             payload["UnmappedFields"] = []
         return apply_backend_schema_metadata(payload, schema_key, filename, request_id, pages_result)
 
@@ -2233,8 +2388,6 @@ def run_json_extraction_from_pages(
             return current
 
         for idx, payload in enumerate(payloads):
-            if payload is None:
-                continue
             chunk = chunks[idx] if idx < len(chunks) else {}
             merged = merge_node("", merged, payload, chunk)
 
@@ -2297,25 +2450,25 @@ def run_json_extraction_from_pages(
         supports_response_format = False
 
         if is_checkbox_call:
-            llm_provider = "vertex_ai"
-            llm_model = "gemini-2.5-flash"
+            api_key = get_next_gemini_key()
+            if not api_key:
+                print(f"[LLM ROUTER] req={request_id} provider=none (no Gemini API key configured for checkbox extraction)")
+                raise ValueError("gemini_api_key_missing")
+            llm_provider = "gemini"
+            llm_model = os.getenv("GEMINI_MODEL_EXTRACT", "gemini-2.5-flash")
+            client = OpenAI(
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                api_key=api_key,
+                timeout=llm_request_timeout_s,
+                max_retries=0,
+            )
             supports_response_format = True
             is_huggingface = False
-            client = None
         else:
-            api_key = get_next_hf_key()
+            api_key = get_next_huggingface_key()
             if not api_key:
-                print(f"[LLM ROUTER] req={request_id} provider=none (no HuggingFace API key configured for text extraction)")
-                return {
-                    "success": True,
-                    "doc_type": resolved_doc_type,
-                    "extracted_data": None,
-                    "llm_provider": None,
-                    "llm_model": None,
-                    "llm_fallback_used": False,
-                    "llm_fallback_reason": "hf_api_key_missing",
-                    "llm_metrics": {},
-                }
+                print(f"[LLM ROUTER] req={request_id} provider=none (no HF_API_KEY configured for text extraction)")
+                raise ValueError("hf_api_key_missing")
             llm_provider = "huggingface"
             llm_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
             client = OpenAI(
@@ -2866,8 +3019,10 @@ def run_json_extraction_from_pages(
             fallback_model = os.getenv("FALLBACK_GEMINI_MODEL", "gemini-2.5-flash")
             fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_GEMINI", True)
         else:
-            fallback_model = "gemini-2.5-flash"
-            fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_VERTEX", True)
+            fallback_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
+            fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_HUGGINGFACE", True) and (
+                llm_provider == "groq"
+            )
 
         def build_completion_kwargs(
             prompt_text: str,
@@ -2928,130 +3083,170 @@ def run_json_extraction_from_pages(
         ):
             nonlocal fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason
             
-            if is_checkbox_call:
-                fallback_key = get_next_gemini_key()
-                if not fallback_key:
-                    if mutate_state:
-                        llm_fallback_reason = "cloud_fallback_no_api_key"
-                    return None, None
+            fallback_candidates = []
+            gem_key = get_next_gemini_key()
+            if gem_key:
+                fallback_candidates.append({
+                    "provider": "gemini",
+                    "key": gem_key,
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+                    "model": os.getenv("FALLBACK_GEMINI_MODEL", "gemini-2.5-flash"),
+                    "supports_json": True,
+                })
+            hf_key = get_next_hf_key()
+            if hf_key and not is_checkbox_call:
+                fallback_candidates.append({
+                    "provider": "huggingface",
+                    "key": hf_key,
+                    "base_url": "https://router.huggingface.co/v1",
+                    "model": fallback_model,
+                    "supports_json": False,
+                })
+
+            if not fallback_candidates:
+                if mutate_state:
+                    llm_fallback_reason = "cloud_fallback_no_api_key"
+                return None, None
+
+            for cand in fallback_candidates:
+                fb_provider = cand["provider"]
+                fb_model = cand["model"]
+                fb_supports_json = cand["supports_json"]
                 fallback_client = OpenAI(
-                    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-                    api_key=fallback_key,
+                    base_url=cand["base_url"],
+                    api_key=cand["key"],
                     timeout=llm_request_timeout_s,
                     max_retries=0,
                 )
-                fb_provider = "gemini"
-                fb_model = fallback_model
-                fb_supports_json = True
-            else:
-                fallback_client = None
-                fb_provider = "vertex_ai"
-                fb_model = "gemini-2.5-flash"
-                fb_supports_json = True
-
-            try:
-                fallback_start = time.time()
-                if fb_provider == "vertex_ai":
-                    from api.vertex_ai_client import generate_text_vertexai
-                    response_text = generate_text_vertexai(fallback_prompt or prompt, fallback_image_data_urls)
-                else:
-                    fallback_kwargs = build_completion_kwargs(
-                        fallback_prompt or prompt,
-                        fb_model,
-                        fb_supports_json,
-                        image_data_urls=fallback_image_data_urls,
-                    )
+                fallback_kwargs = build_completion_kwargs(
+                    fallback_prompt or prompt,
+                    fb_model,
+                    fb_supports_json,
+                    image_data_urls=fallback_image_data_urls,
+                )
+                try:
+                    fallback_start = time.time()
                     fallback_resp = call_llm_with_retry(
                         fallback_client,
                         fallback_kwargs,
                         stage,
                         provider_override=fb_provider,
                     )
-                    response_text = fallback_resp.choices[0].message.content
-                    
-                fallback_duration_ms = int((time.time() - fallback_start) * 1000)
-                with fallback_state_lock:
-                    fallback_extraction_ms = (fallback_extraction_ms or 0) + fallback_duration_ms
-                fallback_data, fallback_validation, parse_error = parse_payload(
-                    response_text,
-                    fb_provider,
-                    run_validation=run_validation,
-                )
-                if fallback_data is not None:
-                    if mutate_state:
-                        with fallback_state_lock:
-                            llm_provider = fb_provider
-                            llm_model = fb_model
-                            llm_fallback_used = True
-                            llm_fallback_reason = reason
-                    print(f"[LLM FALLBACK] req={request_id} provider={fb_provider} model={fb_model} reason={reason}")
-                    return fallback_data, None
-                if fallback_validation is not None:
-                    if mutate_state:
-                        llm_fallback_reason = "cloud_fallback_validation_failed"
-                    return None, fallback_validation
-                if mutate_state:
-                    llm_fallback_reason = f"cloud_fallback_{parse_error or 'failed'}"
-                return None, None
-            except Exception as fallback_exc:
-                print(f"[LLM FALLBACK ERROR] req={request_id} error={fallback_exc}")
-                try:
-                    from api.vertex_ai_client import generate_text_vertexai
-                    print(f"[LLM VERTEX FALLBACK] req={request_id} routing to Vertex AI.")
-                    vertex_start = time.time()
-                    
-                    vertex_resp = generate_text_vertexai(fallback_prompt or prompt)
-                    
-                    if vertex_resp:
-                        with fallback_state_lock:
-                            fallback_extraction_ms = (fallback_extraction_ms or 0) + int((time.time() - vertex_start) * 1000)
-                        
-                        fallback_data, fallback_validation, parse_error = parse_payload(
-                            vertex_resp,
-                            "vertex_ai",
-                            run_validation=run_validation,
-                        )
-                        if fallback_data is not None:
-                            if mutate_state:
-                                with fallback_state_lock:
-                                    llm_provider = "vertex_ai"
-                                    llm_model = "gemini-2.5-flash"
-                                    llm_fallback_used = True
-                                    llm_fallback_reason = reason
-                            print(f"[LLM VERTEX FALLBACK SUCCESS] req={request_id}")
-                            return fallback_data, None
-                        
+                    fallback_duration_ms = int((time.time() - fallback_start) * 1000)
+                    with fallback_state_lock:
+                        fallback_extraction_ms = (fallback_extraction_ms or 0) + fallback_duration_ms
+                    fallback_data, fallback_validation, parse_error = parse_payload(
+                        fallback_resp.choices[0].message.content,
+                        fb_provider,
+                        run_validation=run_validation,
+                    )
+                    if fallback_data is not None:
                         if mutate_state:
-                            llm_fallback_reason = f"vertex_fallback_{parse_error or 'validation_failed'}"
+                            with fallback_state_lock:
+                                llm_provider = fb_provider
+                                llm_model = fb_model
+                                llm_fallback_used = True
+                                llm_fallback_reason = reason
+                        print(f"[LLM FALLBACK] req={request_id} provider={fb_provider} model={fb_model} reason={reason}")
+                        return fallback_data, None
+                    if fallback_validation is not None:
+                        if mutate_state:
+                            llm_fallback_reason = "cloud_fallback_validation_failed"
                         return None, fallback_validation
-                except Exception as vertex_exc:
-                    print(f"[LLM VERTEX ERROR] req={request_id} error={vertex_exc}")
+                except Exception as fb_exc:
+                    print(f"[LLM FALLBACK FAILED] req={request_id} provider={fb_provider} error={fb_exc}")
+                    continue
 
-                if mutate_state:
-                    llm_fallback_reason = "cloud_fallback_error"
-                return None, None
+            if os.getenv("GCP_PROJECT_ID"):
+                try:
+                    import vertexai
+                    from vertexai.generative_models import GenerativeModel, GenerationConfig
+                    vertexai.init(project=os.getenv("GCP_PROJECT_ID"), location=os.getenv("VERTEX_LOCATION", "us-central1"))
+                    v_model = GenerativeModel(os.getenv("VERTEX_GEMINI_MODEL", "gemini-2.5-flash"))
+                    v_cfg = GenerationConfig(response_mime_type="application/json")
+                    fallback_start = time.time()
+                    v_resp = v_model.generate_content(fallback_prompt or prompt, generation_config=v_cfg)
+                    fallback_duration_ms = int((time.time() - fallback_start) * 1000)
+                    with fallback_state_lock:
+                        fallback_extraction_ms = (fallback_extraction_ms or 0) + fallback_duration_ms
+                    fallback_data, fallback_validation, parse_error = parse_payload(
+                        v_resp.text.strip(),
+                        "vertexai",
+                        run_validation=run_validation,
+                    )
+                    if fallback_data is not None:
+                        if mutate_state:
+                            with fallback_state_lock:
+                                llm_provider = "vertexai"
+                                llm_model = os.getenv("VERTEX_GEMINI_MODEL", "gemini-2.5-flash")
+                                llm_fallback_used = True
+                                llm_fallback_reason = reason
+                        print(f"[LLM FALLBACK] req={request_id} provider=vertexai model=gemini-2.5-flash reason={reason}")
+                        return fallback_data, None
+                except Exception as vx_exc:
+                    print(f"[VERTEX AI FALLBACK FAILED] req={request_id} error={vx_exc} -> Falling back to Gemini Studio keys...")
+
+            gemini_keys = []
+            for i in range(1, 15):
+                gk = os.getenv(f"GEMINI_API_KEY_{i}")
+                if gk and gk.strip() and gk.strip() not in gemini_keys:
+                    gemini_keys.append(gk.strip())
+            gk_single = os.getenv("GEMINI_API_KEY")
+            if gk_single and gk_single.strip() and gk_single.strip() not in gemini_keys:
+                gemini_keys.append(gk_single.strip())
+
+            for key in gemini_keys:
+                try:
+                    client = OpenAI(
+                        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                        api_key=key,
+                        timeout=llm_request_timeout_s,
+                        max_retries=1,
+                    )
+                    fallback_start = time.time()
+                    res = client.chat.completions.create(
+                        model=os.getenv("GEMINI_MODEL_EXTRACT", "gemini-2.5-flash"),
+                        messages=[{"role": "user", "content": fallback_prompt or prompt}],
+                        response_format={"type": "json_object"}
+                    )
+                    fallback_duration_ms = int((time.time() - fallback_start) * 1000)
+                    with fallback_state_lock:
+                        fallback_extraction_ms = (fallback_extraction_ms or 0) + fallback_duration_ms
+                    raw_text = res.choices[0].message.content.strip()
+                    fallback_data, fallback_validation, parse_error = parse_payload(
+                        raw_text,
+                        "gemini_studio",
+                        run_validation=run_validation,
+                    )
+                    if fallback_data is not None:
+                        if mutate_state:
+                            with fallback_state_lock:
+                                llm_provider = "gemini_studio"
+                                llm_model = os.getenv("GEMINI_MODEL_EXTRACT", "gemini-2.5-flash")
+                                llm_fallback_used = True
+                                llm_fallback_reason = reason
+                        print(f"[LLM FALLBACK] req={request_id} provider=gemini_studio model=gemini-2.5-flash reason={reason}")
+                        return fallback_data, None
+                except Exception as studio_err:
+                    continue
+
+            return None, None
 
         def run_primary_prompt(
             prompt_text: str,
             stage: str,
             image_data_urls: Optional[List[str]] = None,
         ) -> Tuple[str, int]:
+            kwargs = build_completion_kwargs(
+                prompt_text,
+                llm_model,
+                supports_response_format,
+                image_data_urls=image_data_urls,
+            )
             started_at = time.time()
-            if llm_provider == "vertex_ai":
-                from api.vertex_ai_client import generate_text_vertexai
-                response_text = generate_text_vertexai(prompt_text, image_data_urls)
-            else:
-                kwargs = build_completion_kwargs(
-                    prompt_text,
-                    llm_model,
-                    supports_response_format,
-                    image_data_urls=image_data_urls,
-                )
-                response = call_llm_with_retry(client, kwargs, stage)
-                response_text = response.choices[0].message.content
-                
+            response = call_llm_with_retry(client, kwargs, stage)
             duration_ms = int((time.time() - started_at) * 1000)
-            return response_text, duration_ms
+            return response.choices[0].message.content, duration_ms
 
         def build_chunk_prompt(chunk: Dict[str, Any]) -> str:
             return CHUNK_PROMPT_TEMPLATE.format(
@@ -3106,10 +3301,8 @@ def run_json_extraction_from_pages(
                             "fallback": True,
                         }
                     if fallback_validation is not None:
-                        print(f"chunk validation failed: {fallback_validation}")
-                        return {"index": chunk.get("index"), "payload": None, "fallback": True, "error": fallback_validation}
-                print(f"Chunk parsing failed: {parse_error or 'unknown'}")
-                return {"index": chunk.get("index"), "payload": None, "fallback": False, "error": parse_error}
+                        raise ValueError(f"chunk validation failed: {fallback_validation}")
+                raise ValueError(f"chunk parse failed: {parse_error or 'unknown'}")
             except Exception as primary_exc:
                 if fallback_enabled and not fallback_attempted:
                     fallback_data, fallback_validation = try_cloud_fallback(
@@ -3130,10 +3323,8 @@ def run_json_extraction_from_pages(
                             "fallback": True,
                         }
                     if fallback_validation is not None:
-                        print(f"chunk fallback validation failed: {fallback_validation}")
-                        return {"index": chunk.get("index"), "payload": None, "fallback": True, "error": fallback_validation}
-                print(f"Chunk extraction failed with exception: {primary_exc}")
-                return {"index": chunk.get("index"), "payload": None, "fallback": fallback_attempted, "error": str(primary_exc)}
+                        raise ValueError(f"chunk validation failed: {fallback_validation}") from primary_exc
+                raise
 
         if (
             total_token_estimate > chunk_threshold
@@ -4653,22 +4844,14 @@ def pipeline_ocr_worker(worker_id: int) -> None:
                     for i in range(page_count):
                         # Dump all text into the first page for the frontend 'Raw OCR' tab
                         page_text = full_text if i == 0 else ""
-                        
-                        gcp_page_words = []
-                        if "pages" in ocr_json and i < len(ocr_json["pages"]):
-                            gcp_page_words = ocr_json["pages"][i].get("words", [])
-                            
-                        page_conf = sum(w.get("confidence", 0.0) for w in gcp_page_words) / max(1, len(gcp_page_words))
-                            
                         gcp_pages.append({
                             "page_num": i + 1,
-                            "raw_text": page_text,
                             "full_clean_text": page_text,
                             "full_conf_text": "",
-                            "words": gcp_page_words,
+                            "words": [],
                             "metrics": {
-                                "word_count": len(gcp_page_words),
-                                "overall_confidence": page_conf
+                                "word_count": max(1, len(gcp_fields)) if i == 0 else 0,
+                                "overall_confidence": avg_gcp_conf * 100.0
                             }
                         })
                     
@@ -5264,6 +5447,43 @@ def run_claims_ocr(
         provider_override: Optional[str] = None,
     ):
         provider_label = provider_override or llm_provider or "unknown"
+        if provider_label == "groq" and len(groq_keys) > 0:
+            last_exc = None
+            for key_attempt in range(len(groq_keys)):
+                current_key = get_next_groq_key()
+                active_client = OpenAI(
+                    base_url="https://api.groq.com/openai/v1",
+                    api_key=current_key,
+                    timeout=llm_request_timeout_s,
+                    max_retries=0,
+                )
+                try:
+                    queue_started_at = time.time()
+                    with llm_request_lock:
+                        queue_ms = int((time.time() - queue_started_at) * 1000)
+                        if queue_ms > 50:
+                            print(
+                                f"[LLM QUEUE] req={request_id} doc={doc_type} provider={provider_label} "
+                                f"stage={stage} wait_ms={queue_ms} max_concurrency={LLM_MAX_CONCURRENCY}"
+                            )
+                        print(
+                            f"[LLM CALL START] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} key_attempt={key_attempt+1}/{len(groq_keys)}"
+                        )
+                        call_started_at = time.time()
+                        response = active_client.chat.completions.create(**kwargs)
+                        print(
+                            f"[LLM CALL DONE] req={request_id} doc={doc_type} provider={provider_label} "
+                            f"model={kwargs.get('model')} stage={stage} ms={int((time.time() - call_started_at) * 1000)}"
+                        )
+                        return response
+                except Exception as call_exc:
+                    last_exc = call_exc
+                    print(
+                        f"[LLM ERROR] req={request_id} doc={doc_type} provider={provider_label} stage={stage} "
+                        f"key_attempt={key_attempt+1}/{len(groq_keys)} error={call_exc}"
+                    )
+            raise last_exc
 
         if provider_label == "gemini" and len(gemini_keys) > 0:
             last_exc = None
@@ -5340,25 +5560,28 @@ def run_claims_ocr(
         if doc_type in ["IDENTITY_PROOF", "ADDRESS_PROOF"]:
             schema_key = "GENERIC_IDENTITY"
 
-        is_huggingface = True
+        is_huggingface = False
         supports_response_format = False
-        api_key = get_next_hf_key()
+        api_key = None
 
+        # For text extraction, Groq is primary
+        api_key = get_next_groq_key()
+        is_huggingface = False
         if not api_key:
-            print("[LLM ROUTER] provider=none (no HF_API_KEY configured)")
-            print("Skipping LLM extraction: HF_API_KEY is not set.")
+            print("[LLM ROUTER] provider=none (no API key configured)")
+            print("Skipping LLM extraction: GROQ_API_KEY is not set.")
             api_key = None
         else:
-            llm_provider = "huggingface"
-            llm_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-7B-Instruct")
-            print(f"[LLM ROUTER] provider=huggingface timeout_s={llm_request_timeout_s} retries={llm_retry_count}")
+            llm_provider = "groq"
+            llm_model = os.getenv("GROQ_MODEL_EXTRACT", "llama-3.1-8b-instant")
+            print(f"[LLM ROUTER] provider=groq timeout_s={llm_request_timeout_s} retries={llm_retry_count}")
             client = OpenAI(
-                base_url="https://router.huggingface.co/v1",
+                base_url="https://api.groq.com/openai/v1",
                 api_key=api_key,
                 timeout=llm_request_timeout_s,
                 max_retries=0,
             )
-            supports_response_format = False
+            supports_response_format = True
         print(f"[LLM DECISION] provider={llm_provider or 'none'} model={llm_model or 'none'} schema_key={schema_key or 'none'}")
 
         if schema_key and api_key:
@@ -5529,8 +5752,12 @@ def run_claims_ocr(
                 if supports_response_format:
                     kwargs["response_format"] = {"type": "json_object"}
                 
-                # Text fallback always goes to Vertex AI when HuggingFace fails
-                fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_VERTEX", True)
+                # Text fallback goes to Hugging Face
+                fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_HUGGINGFACE", True) and (
+                    llm_provider == "groq"
+                )
+                hf_fallback_key = get_next_hf_key()
+                fallback_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
                 parallel_json_extraction = parse_bool_env("PARALLEL_JSON_EXTRACTION", False)
                 parallel_json_enabled = parallel_json_extraction
 
@@ -5557,17 +5784,71 @@ def run_claims_ocr(
                                 dc["value"] = None
                                 dc["extraction_confidence"] = 0.0
 
-                    if not isinstance(payload.get("LowConfidenceFields"), list):
+                    if "LowConfidenceFields" not in payload:
                         payload["LowConfidenceFields"] = []
-                    if not isinstance(payload.get("UnmappedFields"), list):
+                    if "UnmappedFields" not in payload:
                         payload["UnmappedFields"] = []
                     return apply_backend_schema_metadata(payload, schema_key, filename, request_id, pages_result)
+
+                def try_cloud_fallback(reason: str):
+                    nonlocal fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason
+                    if not hf_fallback_key:
+                        llm_fallback_reason = "cloud_fallback_no_api_key"
+                        return None, None
+
+                    try:
+                        fallback_client = OpenAI(
+                            base_url="https://router.huggingface.co/v1",
+                            api_key=hf_fallback_key,
+                            timeout=llm_request_timeout_s,
+                            max_retries=0,
+                        )
+                        fallback_kwargs = {
+                            "model": fallback_model,
+                            "messages": [
+                                {"role": "system", "content": "You are a precise JSON data extraction engine."},
+                                {"role": "user", "content": prompt},
+                            ],
+                            "temperature": 0.0,
+                        }
+
+                        fallback_start = time.time()
+                        fallback_response = call_llm_with_retry(
+                            fallback_client,
+                            fallback_kwargs,
+                            "fallback_extraction",
+                            provider_override="huggingface",
+                        )
+                        fallback_extraction_ms = int((time.time() - fallback_start) * 1000)
+                        fallback_text = fallback_response.choices[0].message.content
+                        fallback_data = json.loads(fallback_text)
+
+                        if not isinstance(fallback_data, dict):
+                            llm_fallback_reason = "cloud_fallback_invalid_json"
+                            return None, None
+
+                        fallback_data = normalize_extracted_payload(fallback_data)
+                        fallback_validation_result = validate_document(doc_type, fallback_data)
+                        if fallback_validation_result.get("status") != "OK":
+                            llm_fallback_reason = "cloud_fallback_validation_failed"
+                            return None, fallback_validation_result
+
+                        llm_provider = "huggingface"
+                        llm_model = fallback_model
+                        llm_fallback_used = True
+                        llm_fallback_reason = reason
+                        print(f"[LLM FALLBACK] provider=huggingface model={fallback_model} reason={reason}")
+                        return fallback_data, None
+                    except Exception as fallback_exc:
+                        print(f"HuggingFace fallback extraction failed: {fallback_exc}")
+                        llm_fallback_reason = "cloud_fallback_error"
+                        return None, None
 
                 def parse_candidate_payload(raw_text: Optional[str], provider_name: str):
                     if raw_text is None:
                         return None, None, "empty_response"
                     try:
-                        payload_text = clean_json_response(raw_text) if provider_name.startswith("huggingface") else raw_text
+                        payload_text = clean_json_response(raw_text) if provider_name == "huggingface" else raw_text
                         candidate_data = json.loads(payload_text)
                         if not isinstance(candidate_data, dict):
                             return None, None, "invalid_json"
@@ -5581,46 +5862,16 @@ def run_claims_ocr(
                     except Exception:
                         return None, None, "parse_error"
 
-                def try_cloud_fallback(reason: str):
-                    nonlocal fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason
-                    print(f"[LLM VERTEX FALLBACK] req={request_id} routing to Vertex AI. Reason={reason}")
-                    try:
-                        from api.vertex_ai_client import generate_text_vertexai
-                        vertex_start = time.time()
-                        vertex_resp = generate_text_vertexai(prompt)
-                        if vertex_resp:
-                            fallback_extraction_ms = int((time.time() - vertex_start) * 1000)
-                            fallback_data, fallback_validation, parse_error = parse_candidate_payload(vertex_resp, "vertex_ai")
-                            if fallback_data is not None:
-                                llm_provider = "vertex_ai"
-                                llm_model = "gemini-2.5-flash"
-                                llm_fallback_used = True
-                                llm_fallback_reason = reason
-                                print(f"[LLM VERTEX FALLBACK SUCCESS] req={request_id}")
-                                return fallback_data, None
-                            llm_fallback_reason = f"vertex_fallback_{parse_error or 'validation_failed'}"
-                            return None, fallback_validation
-                    except Exception as vertex_exc:
-                        print(f"[LLM VERTEX ERROR] req={request_id} error={vertex_exc}")
-                    llm_fallback_reason = "cloud_fallback_error"
-                    return None, None
-
                 def run_parallel_hedged_extraction():
                     nonlocal extraction_ms, fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason, parallel_json_used
-                    if not (parallel_json_extraction and hf_fallback_key):
+                    if not (parallel_json_extraction and fallback_enabled and hf_fallback_key):
                         return None, None, None
 
                     parallel_json_used = True
-                    print("[LLM PARALLEL] providers=huggingface+huggingface mode=hedged")
-                    
-                    # Try to use a different HF key for parallel to avoid rate limiting
-                    fallback_key = get_next_hf_key()
-                    if not fallback_key:
-                        fallback_key = hf_fallback_key
-                        
+                    print("[LLM PARALLEL] providers=groq+huggingface mode=hedged")
                     fallback_client = OpenAI(
                         base_url="https://router.huggingface.co/v1",
-                        api_key=fallback_key,
+                        api_key=hf_fallback_key,
                         timeout=llm_request_timeout_s,
                         max_retries=0,
                     )
@@ -5634,11 +5885,11 @@ def run_claims_ocr(
                     }
 
                     executor = ThreadPoolExecutor(max_workers=2)
-                    start_primary = time.time()
-                    start_fallback = time.time()
+                    start_hf = time.time()
+                    start_openai = time.time()
                     futures = {
-                        executor.submit(call_llm_with_retry, client, kwargs, "extraction_parallel", "huggingface"): ("huggingface", llm_model, start_primary),
-                        executor.submit(call_llm_with_retry, fallback_client, fallback_kwargs, "extraction_parallel", "huggingface_fallback"): ("huggingface_fallback", fallback_model, start_fallback),
+                        executor.submit(call_llm_with_retry, client, kwargs, "extraction_parallel", "groq"): ("groq", llm_model, start_hf),
+                        executor.submit(call_llm_with_retry, fallback_client, fallback_kwargs, "extraction_parallel", "huggingface"): ("huggingface", fallback_model, start_openai),
                     }
                     first_validation_failure = None
                     saw_invalid_json = False
@@ -5663,7 +5914,7 @@ def run_claims_ocr(
 
                             candidate_data, validation_failure, parse_error = parse_candidate_payload(response_text, provider_name)
                             if candidate_data is not None:
-                                if provider_name != "huggingface":
+                                if provider_name == "huggingface":
                                     llm_provider = "huggingface"
                                     llm_model = model_name
                                     llm_fallback_used = True
