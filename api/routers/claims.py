@@ -1040,6 +1040,16 @@ for i in range(1, 6):
 hf_key_index = 0
 hf_key_lock = threading.Lock()
 
+def get_next_huggingface_key():
+    global hf_key_index
+    if not hf_keys:
+        return os.getenv("HF_API_KEY_1") or os.getenv("HF_API_KEY")
+    with hf_key_lock:
+        key = hf_keys[hf_key_index]
+        hf_key_index = (hf_key_index + 1) % len(hf_keys)
+        return key
+
+
 # Groq API Setup
 groq_keys = []
 for i in range(1, 10):
@@ -2455,20 +2465,20 @@ def run_json_extraction_from_pages(
             supports_response_format = True
             is_huggingface = False
         else:
-            api_key = get_next_groq_key()
+            api_key = get_next_huggingface_key()
             if not api_key:
-                print(f"[LLM ROUTER] req={request_id} provider=none (no Groq API key configured for text extraction)")
-                raise ValueError("groq_api_key_missing")
-            llm_provider = "groq"
-            llm_model = os.getenv("GROQ_MODEL_EXTRACT", "llama-3.1-8b-instant")
+                print(f"[LLM ROUTER] req={request_id} provider=none (no HF_API_KEY configured for text extraction)")
+                raise ValueError("hf_api_key_missing")
+            llm_provider = "huggingface"
+            llm_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
             client = OpenAI(
-                base_url="https://api.groq.com/openai/v1",
+                base_url="https://router.huggingface.co/v1",
                 api_key=api_key,
                 timeout=llm_request_timeout_s,
                 max_retries=0,
             )
-            supports_response_format = True
-            is_huggingface = False
+            supports_response_format = False
+            is_huggingface = True
 
         print(
             f"[LLM DECISION] req={request_id} provider={llm_provider} "
