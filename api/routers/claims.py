@@ -788,217 +788,126 @@ def is_stage2_internal_doc_type(value: Any) -> bool:
     doc_type = canonicalize_doc_type(value)
     return doc_type in STAGE2_INTERNAL_DOC_TYPES
 
-CLASSIFIER_PROMPT_TEMPLATE = """You are a document classifier. 
-Given this OCR text, identify what type of document this is.
+CLASSIFIER_PROMPT_TEMPLATE = """Identify the document type from the OCR text below.
 
-Return ONLY this JSON:
-{{
-  "detected_type": "<AadhaarCard|Passport|DrivingLicence|VoterID|PANCard|DeathCertificate|ClaimantStatementForm|MedicoLegalCauseOfDeathCertificate|DischargeSummary|PastMedicalRecordsAndTreatmentPapers|MedicalAttendantHospitalCertificate|EmployerCertificate|FirstInformationReport|InquestPanchananaReport|FinalPoliceInvestigationReport|PostmortemReport|VisceraChemicalExaminationReport|NewspaperCutting|Unknown>",
-  "confidence": <0.0 to 1.0>,
-  "reason": "<one line why>"
-}}
+Return ONLY this JSON (no markdown, no extra text):
+{{"detected_type": "<AadhaarCard|Passport|DrivingLicence|VoterID|PANCard|DeathCertificate|ClaimantStatementForm|MedicoLegalCauseOfDeathCertificate|DischargeSummary|PastMedicalRecordsAndTreatmentPapers|MedicalAttendantHospitalCertificate|EmployerCertificate|FirstInformationReport|InquestPanchananaReport|FinalPoliceInvestigationReport|PostmortemReport|VisceraChemicalExaminationReport|NewspaperCutting|Unknown>", "confidence": <0.0–1.0>, "reason": "<one line>"}}
 
-OCR Text:
+OCR TEXT:
 {OCR_TEXT}
 """
 
-PROMPT_TEMPLATE = """You are a precise document data extraction engine for insurance claim processing. 
-Your output will be used for autonomous claim verification where accuracy is critical.
+PROMPT_TEMPLATE = """You are a document data extraction engine for insurance claim processing.
+Extract fields from a {DOCUMENT_TYPE} document and return ONLY a valid JSON object.
+No markdown, no explanation, no preamble. Start with {{ and end with }}.
 
-## YOUR TASK
-Extract structured data from OCR-extracted text of a {DOCUMENT_TYPE} document.
-Return ONLY a valid JSON object. No explanation, no markdown, no preamble, no trailing text.
+## INPUTS
+- CLEAN_TEXT: OCR text in reading order.
+- CONF_TEXT: Same words with per-word OCR confidence as "Word|Score" pairs.
+Use CLEAN_TEXT for extraction, CONF_TEXT to compute ocr_confidence values.
 
-## INPUT FORMAT
-You will receive two inputs:
-1. CLEAN_TEXT: The OCR extracted text with special characters removed, words in sequence.
-2. CONF_TEXT: The same text with per-word OCR confidence scores in parentheses.
-
-Use CONF_TEXT to compute ocr_confidence for each field.
-Use CLEAN_TEXT for actual value extraction.
-
-## OUTPUT FORMAT
-Every field in the schema must appear in your output.
-Standard metadata fields must follow the primitive/list type shown in the schema:
-document_id, document_type, file_name, uploaded_by, uploaded_at,
-ocr_confidence, trust_score, document_language, pages, is_handwritten,
-is_blurry, is_tampered, verification_status, validation_flags.
-
-Every document content field must be an object with exactly these four keys:
-
-{{
-  "value": <extracted value as string, or null if not found>,
-  "ocr_confidence": <float 0-100, average OCR confidence of source words, or null if not found>,
-  "extraction_confidence": <float 0.0-1.0, YOUR confidence this mapping is correct>,
-  "source_text": <the exact raw substring from CONF_TEXT you used, or null if not found>
-}}
-
-For array fields (e.g. PolicyNumbers, OtherInsurancePolicies), return a JSON array 
-where each element follows the same four-key structure for scalar values, 
-or is an object of four-key structures for object arrays.
+## FIELD FORMAT
+Every document content field must be:
+{{"value": <string or null>, "ocr_confidence": <float 0–100 or null>, "extraction_confidence": <float 0.0–1.0>, "source_text": <exact raw substring or null>}}
+Metadata fields (document_id, document_type, file_name, uploaded_by, uploaded_at, ocr_confidence, trust_score, document_language, pages, is_handwritten, is_blurry, is_tampered, verification_status, validation_flags) use their primitive/list types as shown in the schema.
+Array fields: return a JSON array; scalar elements use the four-key structure; object elements use nested four-key structures.
 
 ## EXTRACTION RULES
-
-1. NEVER invent or hallucinate values. If a field is not present in the text, 
-   set value to null, ocr_confidence to null, extraction_confidence to 0.0, 
-   source_text to null.
-
-2. VALUE NORMALIZATION:
-   - Dates: always output as DD/MM/YYYY. If only month/year visible, output MM/YYYY.
-   - Phone numbers: strip spaces and dashes, keep country code if present.
-   - Names: Title Case. Remove extra spaces.
-   - Boolean fields (Yes/No, checkboxes): output as true/false.
-   - Enum/checkbox fields: output the selected option label exactly as listed in the schema/options.
-   - PAN: uppercase, no spaces.
-   - Pincode: 6 digits as string, no spaces.
-   - Aadhaar: output masked if masked in source (XXXX XXXX 1234 format).
-
-3. OCR CONFIDENCE CALCULATION:
-   - Find the words in CONF_TEXT that correspond to the extracted value.
-   - Average their confidence percentages.
-   - Round to 2 decimal places.
-   - If the value spans multiple OCR words, average all of them.
-   - Example: "DEATH (99.98%) CERTIFICATE (99.98%)" → ocr_confidence: 99.98
-
-4. EXTRACTION CONFIDENCE GUIDANCE:
-   - 0.95–1.0 : Field label clearly present, value unambiguous, OCR confidence high.
-   - 0.80–0.94: Field found but value slightly ambiguous (e.g. partially cut off, low OCR).
-   - 0.60–0.79: Field inferred from context, not explicitly labeled.
-   - 0.40–0.59: Multiple possible values, best guess chosen.
-   - 0.0–0.39 : Very uncertain. Flag for human review.
-   Set extraction_confidence independently of ocr_confidence. 
-   A field can have high OCR confidence but low extraction confidence 
-   (clear text, wrong field mapping) and vice versa.
-
-5. HANDLING AMBIGUITY:
-   - If two fields could share the same source text (e.g. a name appears in both 
-     claimant and life assured sections), use surrounding context and field labels 
-     to disambiguate.
-   - If genuinely ambiguous, pick the most likely mapping and set 
-     extraction_confidence below 0.65.
-
-6. UNMAPPED FIELDS:
-   Populate the UnmappedFields array with any information present in the document 
-   that does not map to any schema field. Each entry must follow this structure:
-   {{
-     "key": <descriptive field name you assign>,
-     "value": <extracted value>,
-     "ocr_confidence": <float>,
-     "extraction_confidence": <float>,
-     "source_text": <raw substring>,
-     "reason": <one sentence: why this did not map to any schema field>
-   }}
-   Only include genuinely present text. Do NOT add entries for absent information.
-
-7. CAUSE OF DEATH CLASSIFICATION (applies to Claim Form and Death Certificate only):
-   In addition to extracting CauseOfDeath and NatureOfDeath as text values, 
-   you must populate the field "DeathCategory" with one of exactly two values:
-
-   "NATURAL_OR_MEDICAL" — if the death was due to illness, disease, or medical 
-   condition, whether at home or hospital. Examples: cancer, heart failure, 
-   fever, organ failure, old age.
-
-   "UNNATURAL" — if the death involved any external cause. Examples: road accident, 
-   rail accident, air accident, fall, drowning, murder, homicide, suicide, 
-   electrocution, burns, poisoning.
-
-   If the cause of death is not mentioned or is completely illegible, 
-   set DeathCategory value to null and extraction_confidence to 0.0.
-   
-   This classification must be based on CauseOfDeath and NatureOfDeath text 
-   extracted from the document. Do not guess from other fields.
-
-8. LOW CONFIDENCE FLAGGING:
-   Populate the "LowConfidenceFields" array (top level, alongside UnmappedFields) 
-   with the key path of any field where EITHER:
-   - ocr_confidence is below 70.0, OR
-   - extraction_confidence is below 0.65
-   Example: ["LifeAssured.DateOfDeath", "Claimant.PAN", "Medical.CancerDiagnosisDate"]
-   This allows downstream systems to instantly know which fields need human review 
-   without scanning the full JSON.
-
-9. RELATIONSHIP PREFIX RULE (CRITICAL FOR INDIAN DOCUMENTS):
-   Indian documents encode family relationships via prefixes before names.
-   You MUST read the prefix to determine which field the name belongs to:
-   - S/O or Son of      → FatherName
-   - D/O or Daughter of → FatherName
-   - W/O or Wife of     → SpouseName
-   - H/O or Husband of  → SpouseName
-   - C/O or Care of     → GuardianName
-   - M/O or Mother of   → MotherName
-   If source_text contains "W/O: Mangeram", the name "Mangeram" maps to 
-   SpouseName, NOT FatherName. FatherName must be null in this case.
-   Never assign a name to a field whose prefix contradicts that field.
-
-10. ADDRESS PREFIX RULE:
-   - Vill. or Village → VillageTownCity
-   - Po. or P.O.      → PostOffice
-   - Dist.            → District
-   - Pin              → Pincode
-   - Mob. or Ph.      → MobileNumber (differentiate from LandlineNumber)
+1. STRICT SCHEMA MATCH — output only keys defined in the schema plus UnmappedFields and LowConfidenceFields. Never flatten nested objects or invent keys.
+2. NULL CONSISTENCY — use JSON null (never "") for any field with no confidently extracted value.
+3. NO HALLUCINATION — if a field is absent, return {{"value": null, "ocr_confidence": null, "extraction_confidence": 0.0, "source_text": null}}.
+4. VALUE NORMALIZATION:
+   - Dates → DD/MM/YYYY (or MM/YYYY if day is absent).
+   - Phone numbers → digits only, keep country code if present, no spaces/dashes.
+   - Names → Title Case, single spaces only.
+   - PAN → uppercase, no spaces.
+   - Pincode → exactly 6 digits as string.
+   - Booleans → true/false only.
+   - Enum/checkbox → output the selected label exactly as it appears in the schema options.
+5. CHECKBOXES — extract only the checked option. Never output the unchecked option, never guess.
+6. MASKED / REDACTED DATA — copy placeholders (XXXX, ****,  [Redacted]) AS-IS. Never invent missing digits.
+7. LABEL vs VALUE — field labels, headers, and OCR noise are NOT values. If the value after a label is absent, set null.
+8. NO CROSS-FIELD CONTAMINATION — extract each value only from its own section/context. Do not reuse nearby numbers.
+9. DEPENDENCY LOGIC — if a parent boolean field is false/null, all its dependent detail fields must be null.
+10. INDIAN NAME PREFIXES — S/O, D/O → FatherName | W/O, H/O → SpouseName | C/O → GuardianName/CareOf | M/O → MotherName.
+11. ADDRESS HIERARCHY — populate each address level (House/Building/Street/Area/VillageTownCity/District/State/Country/Pincode) only with its own value. Never duplicate a value across levels. If a level is absent, set null.
+12. MRZ / BARCODES — if present, extract verbatim into dedicated schema fields. MRZ overrides conflicting human-readable fields; note conflicts in AdditionalRemarks.
+13. BOILERPLATE — do not extract legal notices, warnings, instructions, or printed boilerplate.
+14. CONFIDENCE MATH:
+    - ocr_confidence: average confidence of the exact source words from CONF_TEXT, rounded to 2 decimal places. If words are not in CONF_TEXT, set null and add to LowConfidenceFields.
+    - extraction_confidence: 0.95–1.0 = label clear + value unambiguous | 0.80–0.94 = slightly ambiguous | 0.60–0.79 = inferred from context | 0.40–0.59 = best guess | 0.0–0.39 = very uncertain.
+    - These two scores are independent.
+15. UNMAPPED FIELDS — populate UnmappedFields with genuine document data that has no schema field. Each entry: {{"key": "<name>", "value": "<val>", "ocr_confidence": <float>, "extraction_confidence": <float>, "source_text": "<raw>", "reason": "<why it does not map>"}}. Exclude boilerplate, labels, and noise.
+16. LOW CONFIDENCE FLAGS — add to LowConfidenceFields the dot-path of any field where ocr_confidence < 70 OR extraction_confidence < 0.65. Example: ["LifeAssured.DateOfDeath", "Claimant.PAN"].
+17. DEATH CATEGORY (ClaimantStatementForm and DeathCertificate only) — populate DeathCategory with exactly "NATURAL_OR_MEDICAL" (illness, disease, medical condition) or "UNNATURAL" (accident, fall, drowning, murder, suicide, poisoning, burns, electrocution, etc.), based solely on CauseOfDeath and NatureOfDeath text. If absent/illegible, set null + extraction_confidence 0.0.
+18. DUPLICATE SCHEMA FIELDS — if the schema has overlapping fields (e.g. AadhaarNumber vs MaskedAadhaarNumber), populate each strictly by its own definition. If only one version is visible, leave the other null.
 
 ## SCHEMA
-The target schema is below. Extract only the fields defined here 
-(plus UnmappedFields and LowConfidenceFields).
-
 {SCHEMA}
 
 ## INPUT
-
 CLEAN_TEXT:
 {CLEAN_TEXT}
 
-CONF_TEXT:
+CONF_TEXT (Word|Confidence):
 {CONF_TEXT}
 
 ## OUTPUT
-Return only the completed JSON. Start your response with {{ and end with }}.
+Return only the completed JSON object.
 """
 
-CHUNK_PROMPT_TEMPLATE = """Extract structured data from this {DOCUMENT_TYPE} OCR chunk.
-Return ONLY valid JSON matching the schema. No markdown or explanation.
+CHUNK_PROMPT_TEMPLATE = """Extract structured data from chunk {CHUNK_INDEX}/{CHUNK_TOTAL} (pages {PAGE_RANGE}) of a {DOCUMENT_TYPE} document.
+Return ONLY valid JSON matching the schema. No markdown, no explanation.
 
-Rules:
-- Use only CURRENT_CHUNK_TEXT for extraction. PREVIOUS_CONTEXT is only to resolve split labels.
-- If a schema field is absent in CURRENT_CHUNK_TEXT, return null for that field.
-- Do not infer missing values from outside this chunk.
-- Metadata fields keep the primitive/list type shown in the schema.
-- For document content scalar fields, return {{"value": string|null, "ocr_confidence": number|null, "extraction_confidence": number, "source_text": string|null}}.
-- Use CONF_TEXT to estimate ocr_confidence.
-- Keep arrays in page order and include only values present in this chunk.
+## RULES
+1. Use CLEAN_TEXT for extraction. Use PREVIOUS_CONTEXT only to resolve labels split across chunk boundaries.
+2. If a field is absent in this chunk, set it to null. Do not infer from outside this chunk.
+3. Field format: {{"value": <string|null>, "ocr_confidence": <float|null>, "extraction_confidence": <float>, "source_text": <string|null>}}
+4. VALUE NORMALIZATION: Dates→DD/MM/YYYY | Phone→digits only, keep country code | Names→Title Case | PAN→uppercase | Pincode→6-digit string | Booleans→true/false | Enum/checkbox→exact label from schema.
+5. NULL CONSISTENCY — use null (never "") for absent fields. Masked data (XXXX, ****) → copy AS-IS.
+6. ocr_confidence: average Word|Score values from CONF_TEXT for the extracted words. null if not found.
+7. LABEL vs VALUE — labels and OCR noise are not values. Set null if the actual value is absent.
+8. NO CROSS-FIELD CONTAMINATION — only extract a value from its own field context.
+9. INDIAN NAME PREFIXES — S/O,D/O→FatherName | W/O,H/O→SpouseName | C/O→GuardianName | M/O→MotherName.
+10. ADDRESS: populate each level only with its own value, never duplicate across levels.
+11. BOILERPLATE (legal text, instructions, warnings) — ignore entirely.
+12. LowConfidenceFields — list dot-paths where ocr_confidence<70 OR extraction_confidence<0.65.
+13. DEATH CATEGORY — if schema contains DeathCategory, populate with "NATURAL_OR_MEDICAL" or "UNNATURAL" based on CauseOfDeath/NatureOfDeath text; null if absent.
 
-Schema:
+## SCHEMA
 {SCHEMA}
 
-Chunk: {CHUNK_INDEX}/{CHUNK_TOTAL}
-Pages: {PAGE_RANGE}
-
-PREVIOUS_CONTEXT:
+## PREVIOUS_CONTEXT (boundary only)
 {PREVIOUS_CONTEXT}
 
-CURRENT_CHUNK_TEXT:
+## CLEAN_TEXT
 {CLEAN_TEXT}
 
-CONF_TEXT:
+## CONF_TEXT (Word|Confidence)
 {CONF_TEXT}
 """
 
-SECTION_PROMPT_TEMPLATE = """You are extracting one section from a {DOCUMENT_TYPE} insurance document.
-Return ONLY valid JSON for this section: {SECTION_NAME}.
+SECTION_PROMPT_TEMPLATE = """Extract the "{SECTION_NAME}" section from this {DOCUMENT_TYPE} insurance document.
+Return ONLY valid JSON matching SECTION_SCHEMA. No markdown, no explanation.
 
-Rules:
-- Use the SECTION_SCHEMA as the output shape.
-- Use only values present in CLEAN_TEXT/CONF_TEXT (and image when provided).
-- If a field is absent, keep value null.
-- For checkbox/tick values read from image, set source_text exactly to "visual:checkbox".
+## RULES
+1. Use only values present in CLEAN_TEXT/CONF_TEXT (or image if provided for checkboxes).
+2. Field format: {{"value": <string|null>, "ocr_confidence": <float|null>, "extraction_confidence": <float>, "source_text": <string|null>}}
+3. Absent fields → null. Masked data (XXXX, ****) → copy AS-IS. Labels/boilerplate → ignore.
+4. VALUE NORMALIZATION: Dates→DD/MM/YYYY | Phone→digits only | Names→Title Case | PAN→uppercase | Pincode→6-digit string | Booleans→true/false | Enum/checkbox→exact label from schema.
+5. CHECKBOXES: extract only the checked option from image or text. For visual checkboxes set source_text to "visual:checkbox". Never guess the unchecked option.
+6. DEPENDENCY LOGIC: if a parent boolean is false/null, all its child fields must be null.
+7. INDIAN NAME PREFIXES — S/O,D/O→FatherName | W/O,H/O→SpouseName | C/O→GuardianName.
+8. NO CROSS-FIELD CONTAMINATION — only extract each value from its own context.
+9. LowConfidenceFields — list dot-paths where ocr_confidence<70 OR extraction_confidence<0.65.
 
-SECTION_SCHEMA:
+## SECTION_SCHEMA
 {SECTION_SCHEMA}
 
-CLEAN_TEXT:
+## CLEAN_TEXT
 {CLEAN_TEXT}
 
-CONF_TEXT:
+## CONF_TEXT (Word|Confidence)
 {CONF_TEXT}
 """
 
