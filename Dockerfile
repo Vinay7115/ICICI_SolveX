@@ -19,14 +19,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements-runtime.txt .
 RUN pip install --upgrade pip && pip install -r requirements-runtime.txt
 
+# Bake DeepFace models into the image to prevent 500MB download on cold start
+COPY scripts/download_deepface_models.py ./scripts/download_deepface_models.py
+RUN python ./scripts/download_deepface_models.py
+
 # Runtime packages only (scaffold lives under legacy/ and is not copied).
 COPY api/ ./api/
 COPY fraud_pipeline/ ./fraud_pipeline/
 COPY policy_agent/ ./policy_agent/
 COPY .env.example ./.env.example
 
-EXPOSE 8001
+EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
-    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/health').status==200 else 1)"
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:${PORT:-8080}/health').status==200 else 1)"
 
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD sh -c "uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8080}"

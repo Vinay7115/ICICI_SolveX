@@ -74,8 +74,6 @@ def is_stage1_batch(doc_types: List[str]) -> bool:
 def should_run_stage1_face_verification(doc_types: List[str]) -> bool:
     if not parse_bool_env("FACE_VERIFY_STAGE1_ENABLED", True):
         return False
-    if not is_stage1_batch(doc_types):
-        return False
     return any(doc_type in REFERENCE_DOC_TYPES or doc_type in PHOTO_ID_DOC_TYPES for doc_type in doc_types)
 
 

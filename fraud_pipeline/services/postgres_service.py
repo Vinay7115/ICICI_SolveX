@@ -9,48 +9,57 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from sqlalchemy import (
-    create_engine, MetaData, Table, Column,
-    String, Float, Boolean, Text, DateTime, Integer,
-    insert, select, text,
-)
-
 from fraud_pipeline.utils.config import settings
 from fraud_pipeline.utils.logger import get_logger
 
 logger = get_logger("PostgresService")
+try:
+    from sqlalchemy import (
+        create_engine, MetaData, Table, Column,
+        String, Float, Boolean, Text, DateTime, Integer,
+        insert, select, text,
+    )
+    metadata = MetaData()
 
-metadata = MetaData()
+    fraud_results_table = Table(
+        "fraud_results",
+        metadata,
+        Column("id",                   Integer, primary_key=True, autoincrement=True),
+        Column("claim_case_id",        String(64), index=True, nullable=False),
+        Column("policy_number",        String(64), nullable=True),
+        Column("fraud_risk_score",     Float,    nullable=True),
+        Column("fraud_risk_level",     String(16), nullable=True),
+        Column("final_recommendation", String(16), nullable=True),
+        Column("escalation_required",  Boolean,  nullable=True),
+        Column("overall_trust_score",  Float,    nullable=True),
+        Column("full_package",         Text,     nullable=True),
+        Column("created_at",           DateTime, default=lambda: datetime.now(timezone.utc)),
+    )
 
-fraud_results_table = Table(
-    "fraud_results",
-    metadata,
-    Column("id",                   Integer, primary_key=True, autoincrement=True),
-    Column("claim_case_id",        String(64), index=True, nullable=False),
-    Column("policy_number",        String(64), nullable=True),
-    Column("fraud_risk_score",     Float,    nullable=True),
-    Column("fraud_risk_level",     String(16), nullable=True),
-    Column("final_recommendation", String(16), nullable=True),
-    Column("escalation_required",  Boolean,  nullable=True),
-    Column("overall_trust_score",  Float,    nullable=True),
-    Column("full_package",         Text,     nullable=True),
-    Column("created_at",           DateTime, default=lambda: datetime.now(timezone.utc)),
-)
-
-graph_entities_table = Table(
-    "graph_entities",
-    metadata,
-    Column("claim_id",     String(100), nullable=False),
-    Column("entity_type",  String(100), nullable=False),
-    Column("entity_value", Text,        nullable=False),
-    Column("created_at",   DateTime,    default=lambda: datetime.now(timezone.utc)),
-)
+    graph_entities_table = Table(
+        "graph_entities",
+        metadata,
+        Column("claim_id",     String(100), nullable=False),
+        Column("entity_type",  String(100), nullable=False),
+        Column("entity_value", Text,        nullable=False),
+        Column("created_at",   DateTime,    default=lambda: datetime.now(timezone.utc)),
+    )
+    SQLALCHEMY_AVAILABLE = True
+except ImportError:
+    SQLALCHEMY_AVAILABLE = False
+    metadata = None
+    fraud_results_table = None
+    graph_entities_table = None
 
 
 class PostgresService:
     def __init__(self):
         self._available = False
         self._engine = None
+        if not SQLALCHEMY_AVAILABLE:
+            logger.info("SQLAlchemy not installed. PostgresService is disabled.")
+            return
+
         try:
             url = settings.POSTGRES_URL_SYNC
             logger.info(f"Connecting to PostgreSQL at {settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{settings.POSTGRES_DB}")

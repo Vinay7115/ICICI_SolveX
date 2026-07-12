@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/v1/:path*",
+      "destination": "https://claimos-backend-344201508890.asia-south1.run.app/v1/:path*"
+    }
+  ]
+}
