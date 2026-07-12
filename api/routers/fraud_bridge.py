@@ -39,6 +39,12 @@ try:
     normalize_claim_case_payload = _norm
     ClaimState = _ClaimState
     FraudPipeline = _FraudPipeline
+
+    # Import policy_agent at the module level so all heavy C-extensions
+    # (FAISS, gRPC, LangChain GenAI) are initialized synchronously in the
+    # main Uvicorn thread before background daemon threads are spawned.
+    from policy_agent.mock_data import get_initial_state
+    from policy_agent.orchestrator import app as policy_app
 except Exception as exc:
     _BRIDGE_IMPORT_ERROR = exc
 
@@ -243,9 +249,6 @@ def run_full_analysis_sync(request: Dict[str, Any]) -> Dict[str, Any]:
 
     logger.info("[BRIDGE] claim=%s stage=policy_start provider=%s:%s", claim_id, provider, policy_model)
     try:
-        from policy_agent.mock_data import get_initial_state
-        from policy_agent.orchestrator import app as policy_app
-
         fraud_payload = _build_policy_payload(state, package, normalized)
         initial_state = get_initial_state(fraud_payload=fraud_payload)
         final_state = policy_app.invoke(initial_state)
