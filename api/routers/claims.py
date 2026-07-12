@@ -2443,16 +2443,7 @@ def run_json_extraction_from_pages(
             api_key = get_next_gemini_key()
             if not api_key:
                 print(f"[LLM ROUTER] req={request_id} provider=none (no Gemini API key configured for checkbox extraction)")
-                return {
-                    "success": True,
-                    "doc_type": resolved_doc_type,
-                    "extracted_data": None,
-                    "llm_provider": None,
-                    "llm_model": None,
-                    "llm_fallback_used": False,
-                    "llm_fallback_reason": "gemini_api_key_missing",
-                    "llm_metrics": {},
-                }
+                raise ValueError("gemini_api_key_missing")
             llm_provider = "gemini"
             llm_model = os.getenv("GEMINI_MODEL_EXTRACT", "gemini-2.5-flash")
             client = OpenAI(
@@ -2467,16 +2458,7 @@ def run_json_extraction_from_pages(
             api_key = get_next_groq_key()
             if not api_key:
                 print(f"[LLM ROUTER] req={request_id} provider=none (no Groq API key configured for text extraction)")
-                return {
-                    "success": True,
-                    "doc_type": resolved_doc_type,
-                    "extracted_data": None,
-                    "llm_provider": None,
-                    "llm_model": None,
-                    "llm_fallback_used": False,
-                    "llm_fallback_reason": "groq_api_key_missing",
-                    "llm_metrics": {},
-                }
+                raise ValueError("groq_api_key_missing")
             llm_provider = "groq"
             llm_model = os.getenv("GROQ_MODEL_EXTRACT", "llama-3.1-8b-instant")
             client = OpenAI(
