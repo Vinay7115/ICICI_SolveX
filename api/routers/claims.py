@@ -3097,80 +3097,154 @@ def run_json_extraction_from_pages(
         ):
             nonlocal fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason
             
-            if is_checkbox_call:
-                fallback_key = get_next_gemini_key()
-                if not fallback_key:
-                    if mutate_state:
-                        llm_fallback_reason = "cloud_fallback_no_api_key"
-                    return None, None
-                fallback_client = OpenAI(
-                    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-                    api_key=fallback_key,
-                    timeout=llm_request_timeout_s,
-                    max_retries=0,
-                )
-                fb_provider = "gemini"
-                fb_model = fallback_model
-                fb_supports_json = True
-            else:
-                fallback_key = get_next_hf_key()
-                if not fallback_key:
-                    if mutate_state:
-                        llm_fallback_reason = "cloud_fallback_no_api_key"
-                    return None, None
-                fallback_client = OpenAI(
-                    base_url="https://router.huggingface.co/v1",
-                    api_key=fallback_key,
-                    timeout=llm_request_timeout_s,
-                    max_retries=0,
-                )
-                fb_provider = "huggingface"
-                fb_model = fallback_model
-                fb_supports_json = False
+            fallback_candidates = []
+            gem_key = get_next_gemini_key()
+            if gem_key:
+                fallback_candidates.append({
+                    "provider": "gemini",
+                    "key": gem_key,
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+                    "model": os.getenv("FALLBACK_GEMINI_MODEL", "gemini-2.5-flash"),
+                    "supports_json": True,
+                })
+            hf_key = get_next_hf_key()
+            if hf_key and not is_checkbox_call:
+                fallback_candidates.append({
+                    "provider": "huggingface",
+                    "key": hf_key,
+                    "base_url": "https://router.huggingface.co/v1",
+                    "model": fallback_model,
+                    "supports_json": False,
+                })
 
-            fallback_kwargs = build_completion_kwargs(
-                fallback_prompt or prompt,
-                fb_model,
-                fb_supports_json,
-                image_data_urls=fallback_image_data_urls,
-            )
-            try:
-                fallback_start = time.time()
-                fallback_resp = call_llm_with_retry(
-                    fallback_client,
-                    fallback_kwargs,
-                    stage,
-                    provider_override=fb_provider,
-                )
-                fallback_duration_ms = int((time.time() - fallback_start) * 1000)
-                with fallback_state_lock:
-                    fallback_extraction_ms = (fallback_extraction_ms or 0) + fallback_duration_ms
-                fallback_data, fallback_validation, parse_error = parse_payload(
-                    fallback_resp.choices[0].message.content,
-                    fb_provider,
-                    run_validation=run_validation,
-                )
-                if fallback_data is not None:
-                    if mutate_state:
-                        with fallback_state_lock:
-                            llm_provider = fb_provider
-                            llm_model = fb_model
-                            llm_fallback_used = True
-                            llm_fallback_reason = reason
-                    print(f"[LLM FALLBACK] req={request_id} provider={fb_provider} model={fb_model} reason={reason}")
-                    return fallback_data, None
-                if fallback_validation is not None:
-                    if mutate_state:
-                        llm_fallback_reason = "cloud_fallback_validation_failed"
-                    return None, fallback_validation
+            if not fallback_candidates:
                 if mutate_state:
-                    llm_fallback_reason = f"cloud_fallback_{parse_error or 'failed'}"
+                    llm_fallback_reason = "cloud_fallback_no_api_key"
                 return None, None
-            except Exception as fallback_exc:
-                print(f"[LLM FALLBACK ERROR] req={request_id} error={fallback_exc}")
-                if mutate_state:
-                    llm_fallback_reason = "cloud_fallback_error"
-                return None, None
+
+            for cand in fallback_candidates:
+                fb_provider = cand["provider"]
+                fb_model = cand["model"]
+                fb_supports_json = cand["supports_json"]
+                fallback_client = OpenAI(
+                    base_url=cand["base_url"],
+                    api_key=cand["key"],
+                    timeout=llm_request_timeout_s,
+                    max_retries=0,
+                )
+                fallback_kwargs = build_completion_kwargs(
+                    fallback_prompt or prompt,
+                    fb_model,
+                    fb_supports_json,
+                    image_data_urls=fallback_image_data_urls,
+                )
+                try:
+                    fallback_start = time.time()
+                    fallback_resp = call_llm_with_retry(
+                        fallback_client,
+                        fallback_kwargs,
+                        stage,
+                        provider_override=fb_provider,
+                    )
+                    fallback_duration_ms = int((time.time() - fallback_start) * 1000)
+                    with fallback_state_lock:
+                        fallback_extraction_ms = (fallback_extraction_ms or 0) + fallback_duration_ms
+                    fallback_data, fallback_validation, parse_error = parse_payload(
+                        fallback_resp.choices[0].message.content,
+                        fb_provider,
+                        run_validation=run_validation,
+                    )
+                    if fallback_data is not None:
+                        if mutate_state:
+                            with fallback_state_lock:
+                                llm_provider = fb_provider
+                                llm_model = fb_model
+                                llm_fallback_used = True
+                                llm_fallback_reason = reason
+                        print(f"[LLM FALLBACK] req={request_id} provider={fb_provider} model={fb_model} reason={reason}")
+                        return fallback_data, None
+                    if fallback_validation is not None:
+                        if mutate_state:
+                            llm_fallback_reason = "cloud_fallback_validation_failed"
+                        return None, fallback_validation
+                except Exception as fb_exc:
+                    print(f"[LLM FALLBACK FAILED] req={request_id} provider={fb_provider} error={fb_exc}")
+                    continue
+
+            if os.getenv("GCP_PROJECT_ID"):
+                try:
+                    import vertexai
+                    from vertexai.generative_models import GenerativeModel, GenerationConfig
+                    vertexai.init(project=os.getenv("GCP_PROJECT_ID"), location=os.getenv("VERTEX_LOCATION", "us-central1"))
+                    v_model = GenerativeModel(os.getenv("VERTEX_GEMINI_MODEL", "gemini-2.5-flash"))
+                    v_cfg = GenerationConfig(response_mime_type="application/json")
+                    fallback_start = time.time()
+                    v_resp = v_model.generate_content(fallback_prompt or prompt, generation_config=v_cfg)
+                    fallback_duration_ms = int((time.time() - fallback_start) * 1000)
+                    with fallback_state_lock:
+                        fallback_extraction_ms = (fallback_extraction_ms or 0) + fallback_duration_ms
+                    fallback_data, fallback_validation, parse_error = parse_payload(
+                        v_resp.text.strip(),
+                        "vertexai",
+                        run_validation=run_validation,
+                    )
+                    if fallback_data is not None:
+                        if mutate_state:
+                            with fallback_state_lock:
+                                llm_provider = "vertexai"
+                                llm_model = os.getenv("VERTEX_GEMINI_MODEL", "gemini-2.5-flash")
+                                llm_fallback_used = True
+                                llm_fallback_reason = reason
+                        print(f"[LLM FALLBACK] req={request_id} provider=vertexai model=gemini-2.5-flash reason={reason}")
+                        return fallback_data, None
+                except Exception as vx_exc:
+                    print(f"[VERTEX AI FALLBACK FAILED] req={request_id} error={vx_exc} -> Falling back to Gemini Studio keys...")
+
+            gemini_keys = []
+            for i in range(1, 15):
+                gk = os.getenv(f"GEMINI_API_KEY_{i}")
+                if gk and gk.strip() and gk.strip() not in gemini_keys:
+                    gemini_keys.append(gk.strip())
+            gk_single = os.getenv("GEMINI_API_KEY")
+            if gk_single and gk_single.strip() and gk_single.strip() not in gemini_keys:
+                gemini_keys.append(gk_single.strip())
+
+            for key in gemini_keys:
+                try:
+                    client = OpenAI(
+                        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                        api_key=key,
+                        timeout=llm_request_timeout_s,
+                        max_retries=1,
+                    )
+                    fallback_start = time.time()
+                    res = client.chat.completions.create(
+                        model=os.getenv("GEMINI_MODEL_EXTRACT", "gemini-2.5-flash"),
+                        messages=[{"role": "user", "content": fallback_prompt or prompt}],
+                        response_format={"type": "json_object"}
+                    )
+                    fallback_duration_ms = int((time.time() - fallback_start) * 1000)
+                    with fallback_state_lock:
+                        fallback_extraction_ms = (fallback_extraction_ms or 0) + fallback_duration_ms
+                    raw_text = res.choices[0].message.content.strip()
+                    fallback_data, fallback_validation, parse_error = parse_payload(
+                        raw_text,
+                        "gemini_studio",
+                        run_validation=run_validation,
+                    )
+                    if fallback_data is not None:
+                        if mutate_state:
+                            with fallback_state_lock:
+                                llm_provider = "gemini_studio"
+                                llm_model = os.getenv("GEMINI_MODEL_EXTRACT", "gemini-2.5-flash")
+                                llm_fallback_used = True
+                                llm_fallback_reason = reason
+                        print(f"[LLM FALLBACK] req={request_id} provider=gemini_studio model=gemini-2.5-flash reason={reason}")
+                        return fallback_data, None
+                except Exception as studio_err:
+                    continue
+
+            return None, None
 
         def run_primary_prompt(
             prompt_text: str,

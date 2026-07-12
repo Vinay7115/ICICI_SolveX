@@ -46,13 +46,13 @@ def _build_openapi_schema(target_schema: Dict[str, Any]) -> Dict[str, Any]:
 
 def extract_structured_data(ocr_json: Dict[str, Any], target_schema: Dict[str, Any]) -> Dict[str, Any]:
     project_id = os.getenv("GCP_PROJECT_ID")
-    location = os.getenv("GCP_LOCATION", "us-central1")
+    location = os.getenv("VERTEX_LOCATION", "us-central1")
     
     if not project_id:
         raise ValueError("GCP_PROJECT_ID is missing in environment variables.")
         
     vertexai.init(project=project_id, location=location)
-    model = GenerativeModel("gemini-2.5-flash")
+    model = GenerativeModel(os.getenv("VERTEX_GEMINI_MODEL", "gemini-2.5-flash"))
     
     # The backend schema is too large for Vertex AI's strict OpenAPI FSM generator,
     # which causes a "400 too many states for serving" error.
@@ -80,9 +80,44 @@ def extract_structured_data(ocr_json: Dict[str, Any], target_schema: Dict[str, A
     6. CONFIDENCE: Set `ocr_confidence` (0-100) using the source OCR confidence. Set `extraction_confidence` (0.0-1.0) based on extraction certainty.
     """
     
-    response = model.generate_content(prompt, generation_config=generation_config)
+    try:
+        response = model.generate_content(prompt, generation_config=generation_config)
+        raw_text = response.text.strip()
+    except Exception as vertex_err:
+        print(f"[VERTEX AI ERROR] {vertex_err} -> Falling back to Gemini AI Studio API keys...")
+        from openai import OpenAI
+        gemini_keys = []
+        for i in range(1, 15):
+            gk = os.getenv(f"GEMINI_API_KEY_{i}")
+            if gk and gk.strip() and gk.strip() not in gemini_keys:
+                gemini_keys.append(gk.strip())
+        gk_single = os.getenv("GEMINI_API_KEY")
+        if gk_single and gk_single.strip() and gk_single.strip() not in gemini_keys:
+            gemini_keys.append(gk_single.strip())
+
+        raw_text = None
+        for key in gemini_keys:
+            try:
+                client = OpenAI(
+                    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                    api_key=key,
+                    timeout=60,
+                    max_retries=1,
+                )
+                res = client.chat.completions.create(
+                    model=os.getenv("GEMINI_MODEL_EXTRACT", "gemini-2.5-flash"),
+                    messages=[{"role": "user", "content": prompt}],
+                    response_format={"type": "json_object"}
+                )
+                raw_text = res.choices[0].message.content.strip()
+                break
+            except Exception as studio_err:
+                print(f"[GEMINI STUDIO ERROR] key failed: {studio_err}")
+                continue
+        if not raw_text:
+            raise RuntimeError(f"Vertex AI failed ({vertex_err}) and all Gemini AI Studio keys failed.")
     
     try:
-        return json.loads(response.text.strip())
+        return json.loads(raw_text)
     except Exception as e:
-        return {"error": f"Failed to parse Gemini output: {str(e)}", "raw_output": response.text}
+        return {"error": f"Failed to parse Gemini output: {str(e)}", "raw_output": raw_text}

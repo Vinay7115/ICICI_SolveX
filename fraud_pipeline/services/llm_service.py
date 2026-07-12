@@ -37,7 +37,7 @@ class LLMService:
         )
         keys_str = os.environ.get("GEMINI_API_KEYS", os.environ.get("GEMINI_API_KEY", default_keys))
         keys = [k.strip() for k in keys_str.split(",") if k.strip()]
-        for idx in range(1, 10):
+        for idx in range(1, 15):
             k = os.environ.get(f"GEMINI_API_KEY_{idx}")
             if k and k.strip() and k.strip() not in keys:
                 keys.append(k.strip())
@@ -76,6 +76,21 @@ class LLMService:
                 )
         except Exception:
             pass
+
+        if os.environ.get("GCP_PROJECT_ID"):
+            try:
+                from langchain_google_vertexai import ChatVertexAI
+                llms.append(
+                    ChatVertexAI(
+                        model_name=os.environ.get("VERTEX_GEMINI_MODEL", "gemini-2.5-flash"),
+                        project=os.environ.get("GCP_PROJECT_ID"),
+                        location=os.environ.get("VERTEX_LOCATION", "us-central1"),
+                        temperature=temperature,
+                        max_retries=1,
+                    )
+                )
+            except Exception:
+                pass
 
         if len(llms) > 1:
             return llms[0].with_fallbacks(llms[1:])
