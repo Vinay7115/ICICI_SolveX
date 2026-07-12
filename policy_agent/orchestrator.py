@@ -216,7 +216,7 @@ class PolicyOutput(BaseModel):
         description="Exact clause/section of the policy relied upon. Must not be blank if is_covered=True."
     )
     reasoning: str = Field(
-        description="EXTREMELY CONCISE reasoning (MAX 2 SENTENCES). Do NOT copy policy text."
+        description="DETAILED reasoning. Do NOT copy policy text."
     )
     exclusions_triggered: List[str] = Field(
         default_factory=list,
