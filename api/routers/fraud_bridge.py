@@ -152,14 +152,12 @@ def _build_policy_payload(
 
 def _policy_model_name() -> str:
     """Resolve the configured policy LLM model for log/metadata visibility."""
-    return os.getenv("GROQ_POLICY_MODEL", os.getenv("POLICY_LLM_MODEL", "llama-3.3-70b-versatile"))
+    return "gemini-2.5-flash (vertex_ai)"
 
 
 def _policy_provider_name() -> str:
     """Resolve active policy LLM provider."""
-    if any(os.getenv(f"GROQ_API_KEY_{i}") for i in range(1, 10)) or os.getenv("GROQ_API_KEY"):
-        return "groq"
-    return "gemini" if os.getenv("GEMINI_API_KEY") else "ollama"
+    return "vertex_ai"
 
 
 def classify_policy_error(exc: Exception) -> Dict[str, str]:

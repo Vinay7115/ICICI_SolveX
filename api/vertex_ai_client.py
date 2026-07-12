@@ -2,7 +2,7 @@ import os
 import json
 import vertexai
 from vertexai.generative_models import GenerativeModel, GenerationConfig, HarmCategory, HarmBlockThreshold
-from typing import Dict, Any
+from typing import Dict, Any, Optional, List
 
 def _build_openapi_schema(target_schema: Dict[str, Any]) -> Dict[str, Any]:
     properties = {}
@@ -143,13 +143,16 @@ def extract_structured_data(ocr_json: Dict[str, Any], target_schema: Dict[str, A
     else:
         return _run_extraction(ocr_json, target_schema, project_id, location)
 
-def generate_text_vertexai(prompt: str) -> str:
+def generate_text_vertexai(prompt: str, image_data_urls: Optional[List[str]] = None) -> str:
     project_id = os.getenv("GCP_PROJECT_ID")
     location = os.getenv("GCP_LOCATION", "us-central1")
     if not project_id:
         raise ValueError("GCP_PROJECT_ID is missing in environment variables.")
         
     try:
+        from vertexai.generative_models import Part
+        import base64
+        
         vertexai.init(project=project_id, location=location)
         model = GenerativeModel("gemini-2.5-flash")
         generation_config = GenerationConfig(
@@ -162,7 +165,18 @@ def generate_text_vertexai(prompt: str) -> str:
             HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_NONE,
             HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_NONE,
         }
-        response = model.generate_content(prompt, generation_config=generation_config, safety_settings=safety_settings)
+        
+        contents = [prompt]
+        if image_data_urls:
+            for url in image_data_urls:
+                if not isinstance(url, str) or not url.startswith("data:image/"):
+                    continue
+                header, b64_data = url.split(",", 1)
+                mime_type = header.split(";")[0].split(":")[1]
+                data = base64.b64decode(b64_data)
+                contents.append(Part.from_data(data, mime_type))
+                
+        response = model.generate_content(contents, generation_config=generation_config, safety_settings=safety_settings)
         
         if hasattr(response, "prompt_feedback") and response.prompt_feedback.block_reason:
             raise ValueError(f"Prompt blocked by safety filters: {response.prompt_feedback.block_reason}")

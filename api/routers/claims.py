@@ -1040,24 +1040,7 @@ for i in range(1, 6):
 hf_key_index = 0
 hf_key_lock = threading.Lock()
 
-# Groq API Setup
-groq_keys = []
-for i in range(1, 10):
-    k = os.getenv(f"GROQ_API_KEY_{i}")
-    if k and k.strip():
-        groq_keys.append(k.strip())
 
-groq_key_index = 0
-groq_key_lock = threading.Lock()
-
-def get_next_groq_key():
-    global groq_key_index
-    if not groq_keys:
-        return os.getenv("GROQ_API_KEY_1") or os.getenv("GROQ_API_KEY")
-    with groq_key_lock:
-        key = groq_keys[groq_key_index]
-        groq_key_index = (groq_key_index + 1) % len(groq_keys)
-        return key
 
 # Gemini API Setup
 gemini_keys = []
@@ -2059,43 +2042,6 @@ def run_json_extraction_from_pages(
         provider_override: Optional[str] = None,
     ):
         provider_label = provider_override or llm_provider or "unknown"
-        if provider_label == "groq" and len(groq_keys) > 0:
-            last_exc = None
-            for key_attempt in range(len(groq_keys)):
-                current_key = get_next_groq_key()
-                active_client = OpenAI(
-                    base_url="https://api.groq.com/openai/v1",
-                    api_key=current_key,
-                    timeout=llm_request_timeout_s,
-                    max_retries=0,
-                )
-                try:
-                    queue_started_at = time.time()
-                    with llm_request_lock:
-                        queue_ms = int((time.time() - queue_started_at) * 1000)
-                        if queue_ms > 50:
-                            print(
-                                f"[LLM QUEUE] req={request_id} doc={doc_type} provider={provider_label} "
-                                f"stage={stage} wait_ms={queue_ms} max_concurrency={LLM_MAX_CONCURRENCY}"
-                            )
-                        print(
-                            f"[LLM CALL START] req={request_id} doc={doc_type} provider={provider_label} "
-                            f"model={kwargs.get('model')} stage={stage} key_attempt={key_attempt+1}/{len(groq_keys)}"
-                        )
-                        call_started_at = time.time()
-                        response = active_client.chat.completions.create(**kwargs)
-                        print(
-                            f"[LLM CALL DONE] req={request_id} doc={doc_type} provider={provider_label} "
-                            f"model={kwargs.get('model')} stage={stage} ms={int((time.time() - call_started_at) * 1000)}"
-                        )
-                        return response
-                except Exception as call_exc:
-                    last_exc = call_exc
-                    print(
-                        f"[LLM ERROR] req={request_id} doc={doc_type} provider={provider_label} stage={stage} "
-                        f"key_attempt={key_attempt+1}/{len(groq_keys)} error={call_exc}"
-                    )
-            raise last_exc
 
         if provider_label == "gemini" and len(gemini_keys) > 0:
             last_exc = None
@@ -2448,33 +2394,15 @@ def run_json_extraction_from_pages(
         supports_response_format = False
 
         if is_checkbox_call:
-            api_key = get_next_gemini_key()
-            if not api_key:
-                print(f"[LLM ROUTER] req={request_id} provider=none (no Gemini API key configured for checkbox extraction)")
-                return {
-                    "success": True,
-                    "doc_type": resolved_doc_type,
-                    "extracted_data": None,
-                    "llm_provider": None,
-                    "llm_model": None,
-                    "llm_fallback_used": False,
-                    "llm_fallback_reason": "gemini_api_key_missing",
-                    "llm_metrics": {},
-                }
-            llm_provider = "gemini"
-            llm_model = os.getenv("GEMINI_MODEL_EXTRACT", "gemini-2.5-flash")
-            client = OpenAI(
-                base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-                api_key=api_key,
-                timeout=llm_request_timeout_s,
-                max_retries=0,
-            )
+            llm_provider = "vertex_ai"
+            llm_model = "gemini-2.5-flash"
             supports_response_format = True
             is_huggingface = False
+            client = None
         else:
-            api_key = get_next_groq_key()
+            api_key = get_next_hf_key()
             if not api_key:
-                print(f"[LLM ROUTER] req={request_id} provider=none (no Groq API key configured for text extraction)")
+                print(f"[LLM ROUTER] req={request_id} provider=none (no HuggingFace API key configured for text extraction)")
                 return {
                     "success": True,
                     "doc_type": resolved_doc_type,
@@ -2482,19 +2410,19 @@ def run_json_extraction_from_pages(
                     "llm_provider": None,
                     "llm_model": None,
                     "llm_fallback_used": False,
-                    "llm_fallback_reason": "groq_api_key_missing",
+                    "llm_fallback_reason": "hf_api_key_missing",
                     "llm_metrics": {},
                 }
-            llm_provider = "groq"
-            llm_model = os.getenv("GROQ_MODEL_EXTRACT", "llama-3.1-8b-instant")
+            llm_provider = "huggingface"
+            llm_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
             client = OpenAI(
-                base_url="https://api.groq.com/openai/v1",
+                base_url="https://router.huggingface.co/v1",
                 api_key=api_key,
                 timeout=llm_request_timeout_s,
                 max_retries=0,
             )
-            supports_response_format = True
-            is_huggingface = False
+            supports_response_format = False
+            is_huggingface = True
 
         print(
             f"[LLM DECISION] req={request_id} provider={llm_provider} "
@@ -3035,10 +2963,8 @@ def run_json_extraction_from_pages(
             fallback_model = os.getenv("FALLBACK_GEMINI_MODEL", "gemini-2.5-flash")
             fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_GEMINI", True)
         else:
-            fallback_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
-            fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_HUGGINGFACE", True) and (
-                llm_provider == "groq"
-            )
+            fallback_model = "gemini-2.5-flash"
+            fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_VERTEX", True)
 
         def build_completion_kwargs(
             prompt_text: str,
@@ -3115,40 +3041,36 @@ def run_json_extraction_from_pages(
                 fb_model = fallback_model
                 fb_supports_json = True
             else:
-                fallback_key = get_next_hf_key()
-                if not fallback_key:
-                    if mutate_state:
-                        llm_fallback_reason = "cloud_fallback_no_api_key"
-                    return None, None
-                fallback_client = OpenAI(
-                    base_url="https://router.huggingface.co/v1",
-                    api_key=fallback_key,
-                    timeout=llm_request_timeout_s,
-                    max_retries=0,
-                )
-                fb_provider = "huggingface"
-                fb_model = fallback_model
-                fb_supports_json = False
+                fallback_client = None
+                fb_provider = "vertex_ai"
+                fb_model = "gemini-2.5-flash"
+                fb_supports_json = True
 
-            fallback_kwargs = build_completion_kwargs(
-                fallback_prompt or prompt,
-                fb_model,
-                fb_supports_json,
-                image_data_urls=fallback_image_data_urls,
-            )
             try:
                 fallback_start = time.time()
-                fallback_resp = call_llm_with_retry(
-                    fallback_client,
-                    fallback_kwargs,
-                    stage,
-                    provider_override=fb_provider,
-                )
+                if fb_provider == "vertex_ai":
+                    from api.vertex_ai_client import generate_text_vertexai
+                    response_text = generate_text_vertexai(fallback_prompt or prompt, fallback_image_data_urls)
+                else:
+                    fallback_kwargs = build_completion_kwargs(
+                        fallback_prompt or prompt,
+                        fb_model,
+                        fb_supports_json,
+                        image_data_urls=fallback_image_data_urls,
+                    )
+                    fallback_resp = call_llm_with_retry(
+                        fallback_client,
+                        fallback_kwargs,
+                        stage,
+                        provider_override=fb_provider,
+                    )
+                    response_text = fallback_resp.choices[0].message.content
+                    
                 fallback_duration_ms = int((time.time() - fallback_start) * 1000)
                 with fallback_state_lock:
                     fallback_extraction_ms = (fallback_extraction_ms or 0) + fallback_duration_ms
                 fallback_data, fallback_validation, parse_error = parse_payload(
-                    fallback_resp.choices[0].message.content,
+                    response_text,
                     fb_provider,
                     run_validation=run_validation,
                 )
@@ -3211,16 +3133,22 @@ def run_json_extraction_from_pages(
             stage: str,
             image_data_urls: Optional[List[str]] = None,
         ) -> Tuple[str, int]:
-            kwargs = build_completion_kwargs(
-                prompt_text,
-                llm_model,
-                supports_response_format,
-                image_data_urls=image_data_urls,
-            )
             started_at = time.time()
-            response = call_llm_with_retry(client, kwargs, stage)
+            if llm_provider == "vertex_ai":
+                from api.vertex_ai_client import generate_text_vertexai
+                response_text = generate_text_vertexai(prompt_text, image_data_urls)
+            else:
+                kwargs = build_completion_kwargs(
+                    prompt_text,
+                    llm_model,
+                    supports_response_format,
+                    image_data_urls=image_data_urls,
+                )
+                response = call_llm_with_retry(client, kwargs, stage)
+                response_text = response.choices[0].message.content
+                
             duration_ms = int((time.time() - started_at) * 1000)
-            return response.choices[0].message.content, duration_ms
+            return response_text, duration_ms
 
         def build_chunk_prompt(chunk: Dict[str, Any]) -> str:
             return CHUNK_PROMPT_TEMPLATE.format(
@@ -5414,43 +5342,6 @@ def run_claims_ocr(
         provider_override: Optional[str] = None,
     ):
         provider_label = provider_override or llm_provider or "unknown"
-        if provider_label == "groq" and len(groq_keys) > 0:
-            last_exc = None
-            for key_attempt in range(len(groq_keys)):
-                current_key = get_next_groq_key()
-                active_client = OpenAI(
-                    base_url="https://api.groq.com/openai/v1",
-                    api_key=current_key,
-                    timeout=llm_request_timeout_s,
-                    max_retries=0,
-                )
-                try:
-                    queue_started_at = time.time()
-                    with llm_request_lock:
-                        queue_ms = int((time.time() - queue_started_at) * 1000)
-                        if queue_ms > 50:
-                            print(
-                                f"[LLM QUEUE] req={request_id} doc={doc_type} provider={provider_label} "
-                                f"stage={stage} wait_ms={queue_ms} max_concurrency={LLM_MAX_CONCURRENCY}"
-                            )
-                        print(
-                            f"[LLM CALL START] req={request_id} doc={doc_type} provider={provider_label} "
-                            f"model={kwargs.get('model')} stage={stage} key_attempt={key_attempt+1}/{len(groq_keys)}"
-                        )
-                        call_started_at = time.time()
-                        response = active_client.chat.completions.create(**kwargs)
-                        print(
-                            f"[LLM CALL DONE] req={request_id} doc={doc_type} provider={provider_label} "
-                            f"model={kwargs.get('model')} stage={stage} ms={int((time.time() - call_started_at) * 1000)}"
-                        )
-                        return response
-                except Exception as call_exc:
-                    last_exc = call_exc
-                    print(
-                        f"[LLM ERROR] req={request_id} doc={doc_type} provider={provider_label} stage={stage} "
-                        f"key_attempt={key_attempt+1}/{len(groq_keys)} error={call_exc}"
-                    )
-            raise last_exc
 
         if provider_label == "gemini" and len(gemini_keys) > 0:
             last_exc = None
@@ -5716,12 +5607,8 @@ def run_claims_ocr(
                 if supports_response_format:
                     kwargs["response_format"] = {"type": "json_object"}
                 
-                # Text fallback goes to Hugging Face
-                fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_HUGGINGFACE", True) and (
-                    llm_provider == "groq"
-                )
-                hf_fallback_key = get_next_hf_key()
-                fallback_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")
+                # Text fallback always goes to Vertex AI when HuggingFace fails
+                fallback_enabled = parse_bool_env("CLOUD_FALLBACK_TO_VERTEX", True)
                 parallel_json_extraction = parse_bool_env("PARALLEL_JSON_EXTRACTION", False)
                 parallel_json_enabled = parallel_json_extraction
 
