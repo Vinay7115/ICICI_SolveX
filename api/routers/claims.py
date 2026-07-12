@@ -1401,8 +1401,9 @@ rapid_inference_lock = threading.Semaphore(RAPID_OCR_MAX_CONCURRENCY)
 LLM_MAX_CONCURRENCY = max(1, min(parse_int_env("LLM_MAX_CONCURRENCY", 3), 8))
 llm_request_lock = threading.Semaphore(LLM_MAX_CONCURRENCY)
 
-PIPELINE_BATCHES: Dict[str, Any] = {}
-PIPELINE_LOCK = threading.Lock()
+from api import pipeline_store
+
+
 OCR_QUEUE: "queue.Queue[Dict[str, Any]]" = queue.Queue()
 LLM_QUEUE: "queue.Queue[Dict[str, Any]]" = queue.Queue()
 VALIDATION_QUEUE: "queue.Queue[Dict[str, Any]]" = queue.Queue()
@@ -1424,34 +1425,27 @@ def _run_fraud_and_policy_background(batch_id: str, claim_payload: Dict[str, Any
         print(f"[AUTO-ANALYSIS START] batch={batch_id}")
         result = run_full_analysis_sync(claim_payload)
 
-        with PIPELINE_LOCK:
-            batch = PIPELINE_BATCHES.get(batch_id)
-            if batch:
-                batch["analysis_result"] = {
-                    "status": "completed",
-                    "started_at": started_at,
-                    "completed_at": time.time(),
-                    "processing_ms": int((time.time() - started_at) * 1000),
-                    **result,
-                }
-                batch["updated_at"] = time.time()
+        pipeline_store.update_analysis_result(batch_id, {
+            "status": "completed",
+            "started_at": started_at,
+            "completed_at": time.time(),
+            "processing_ms": int((time.time() - started_at) * 1000),
+            **result,
+        })
         print(
             f"[AUTO-ANALYSIS COMPLETE] batch={batch_id} "
             f"policy_status={result.get('policy_final_status')}"
         )
     except Exception as exc:
         print(f"[AUTO-ANALYSIS ERROR] batch={batch_id} error={exc}")
-        with PIPELINE_LOCK:
-            batch = PIPELINE_BATCHES.get(batch_id)
-            if batch:
-                batch["analysis_result"] = {
-                    "status": "error",
-                    "started_at": started_at,
-                    "completed_at": time.time(),
-                    "processing_ms": int((time.time() - started_at) * 1000),
-                    "error": str(exc),
-                }
-                batch["updated_at"] = time.time()
+        pipeline_store.update_analysis_result(batch_id, {
+            "status": "error",
+            "started_at": started_at,
+            "completed_at": time.time(),
+            "processing_ms": int((time.time() - started_at) * 1000),
+            "error": str(exc),
+        })
+
 
 
 def get_rapid_ocr():
@@ -4455,7 +4449,7 @@ def _batch_face_verification_ready(batch: Dict[str, Any]) -> bool:
     return is_face_status_terminal(face_verification.get("status"))
 
 
-def recompute_pipeline_batch_locked(batch: Dict[str, Any]) -> None:
+def recompute_pipeline_batch_logic(batch: Dict[str, Any]) -> None:
     docs = list(batch.get("docs", {}).values())
     total = len(docs)
     terminal = sum(1 for doc in docs if doc.get("status") in PIPELINE_TERMINAL_STATUSES)
@@ -4553,48 +4547,56 @@ def recompute_pipeline_batch_locked(batch: Dict[str, Any]) -> None:
             print(f"[AUTO-ANALYSIS TRIGGERED] batch={bid} docs={total}")
 
 def update_pipeline_doc(batch_id: str, doc_id: str, **updates) -> None:
-    with PIPELINE_LOCK:
-        batch = PIPELINE_BATCHES.get(batch_id)
-        if not batch:
-            return
-        doc = batch["docs"].get(doc_id)
-        if not doc:
-            return
-        doc.update(updates)
-        doc["updated_at"] = time.time()
-        recompute_pipeline_batch_locked(batch)
+    """
+    Atomically update a single document's progress inside the batch.
+    Delegates to pipeline_store which uses a Firestore Transaction.
+    After the raw status update, re-read the full batch from Firestore and
+    run recompute_pipeline_batch_logic locally to update counts, cross-doc
+    verification, and to auto-trigger fraud/policy analysis when all docs
+    are terminal.
+    """
+    pipeline_store.update_doc_status(batch_id, doc_id, **updates)
+    # Re-read and recompute so the batch-level fields stay consistent.
+    batch = pipeline_store.get_batch(batch_id)
+    if batch:
+        recompute_pipeline_batch_logic(batch)
+
 
 def update_pipeline_face_verification(batch_id: str, **updates) -> None:
-    with PIPELINE_LOCK:
-        batch = PIPELINE_BATCHES.get(batch_id)
-        if not batch:
-            return
-        current = batch.get("face_verification") or {}
-        current.update(updates)
-        current["updated_at"] = time.time()
-        batch["face_verification"] = current
-        recompute_pipeline_batch_locked(batch)
+    """
+    Atomically update the face_verification sub-dict inside the batch.
+    Delegates to pipeline_store which uses a Firestore Transaction.
+    """
+    pipeline_store.update_face_verification(batch_id, **updates)
+    batch = pipeline_store.get_batch(batch_id)
+    if batch:
+        recompute_pipeline_batch_logic(batch)
+
 
 def get_pipeline_batch_public(batch_id: str) -> Optional[Dict[str, Any]]:
-    with PIPELINE_LOCK:
-        batch = PIPELINE_BATCHES.get(batch_id)
-        if not batch:
-            return None
-        recompute_pipeline_batch_locked(batch)
-        return {
-            "batch_id": batch["batch_id"],
-            "status": batch["status"],
-            "created_at": batch["created_at"],
-            "updated_at": batch["updated_at"],
-            "counts": batch["counts"],
-            "workers": batch["workers"],
-            "docs": list(batch["docs"].values()),
-            "face_verification": batch.get("face_verification"),
-            "cross_document_verification": batch.get("cross_document_verification"),
-            "cross_document_verification_stage2": batch.get("cross_document_verification_stage2"),
-            "next_step_claim_case_payload": batch.get("next_step_claim_case_payload"),
-            "analysis_result": batch.get("analysis_result"),  # fraud + policy result (auto-populated)
-        }
+    """
+    Read the batch from Firestore and return the public-facing dict.
+    Returns None if the batch does not exist (404).
+    """
+    batch = pipeline_store.get_batch(batch_id)
+    if not batch:
+        return None
+    recompute_pipeline_batch_logic(batch)
+    return {
+        "batch_id": batch["batch_id"],
+        "status": batch["status"],
+        "created_at": batch["created_at"],
+        "updated_at": batch["updated_at"],
+        "counts": batch["counts"],
+        "workers": batch["workers"],
+        "docs": list(batch["docs"].values()),
+        "face_verification": batch.get("face_verification"),
+        "cross_document_verification": batch.get("cross_document_verification"),
+        "cross_document_verification_stage2": batch.get("cross_document_verification_stage2"),
+        "next_step_claim_case_payload": batch.get("next_step_claim_case_payload"),
+        "analysis_result": batch.get("analysis_result"),  # fraud + policy result (auto-populated)
+    }
+
 
 def build_face_only_document_result(doc_type: str, filename: str) -> Dict[str, Any]:
     return {
@@ -5965,24 +5967,23 @@ async def start_claims_pipeline(
         "created_at": created_at,
         "updated_at": created_at,
     }
-    with PIPELINE_LOCK:
-        PIPELINE_BATCHES[batch_id] = {
-            "batch_id": batch_id,
-            "status": "processing",
-            "created_at": created_at,
-            "updated_at": created_at,
-            "workers": {
-                "ocr_workers": max(1, min(parse_int_env("OCR_WORKERS", 4), 8)),
-                "llm_workers": max(1, min(parse_int_env("LLM_WORKERS", 4), 8)),
-                "validation_workers": max(1, min(parse_int_env("VALIDATION_WORKERS", 2), 8)),
-                "face_workers": max(1, min(parse_int_env("FACE_VERIFY_WORKERS", 1), 4)),
-                "llm_max_concurrency": LLM_MAX_CONCURRENCY,
-            },
-            "counts": {},
-            "docs": docs,
-            "face_verification": face_verification_status,
-        }
-        recompute_pipeline_batch_locked(PIPELINE_BATCHES[batch_id])
+    pipeline_store.create_batch(batch_id, {
+        "batch_id": batch_id,
+        "status": "processing",
+        "created_at": created_at,
+        "updated_at": created_at,
+        "workers": {
+            "ocr_workers": max(1, min(parse_int_env("OCR_WORKERS", 4), 8)),
+            "llm_workers": max(1, min(parse_int_env("LLM_WORKERS", 4), 8)),
+            "validation_workers": max(1, min(parse_int_env("VALIDATION_WORKERS", 2), 8)),
+            "face_workers": max(1, min(parse_int_env("FACE_VERIFY_WORKERS", 1), 4)),
+            "llm_max_concurrency": LLM_MAX_CONCURRENCY,
+        },
+        "counts": {},
+        "docs": docs,
+        "face_verification": face_verification_status,
+    })
+
 
     for job in queued_jobs:
         OCR_QUEUE.put(job)
