@@ -4,7 +4,7 @@ import logging
 import re
 from typing import Dict, Any, Optional
 
-
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import HumanMessage
 
 logger = logging.getLogger(__name__)
@@ -29,8 +29,72 @@ class LLMService:
         self.gemini_model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 
     def _get_fallback_llm(self, temperature=0.0):
-        from policy_agent.rag_pipeline import VertexAIFallbackLLM
-        return VertexAIFallbackLLM()
+        default_keys = (
+            "gemini api key,"
+            "gemini api key,"
+            "gemini api key,"
+            "gemini api key"
+        )
+        keys_str = os.environ.get("GEMINI_API_KEYS", os.environ.get("GEMINI_API_KEY", default_keys))
+        keys = [k.strip() for k in keys_str.split(",") if k.strip()]
+        for idx in range(1, 15):
+            k = os.environ.get(f"GEMINI_API_KEY_{idx}")
+            if k and k.strip() and k.strip() not in keys:
+                keys.append(k.strip())
+        if not keys:
+            keys = [default_keys.split(",")[0]]
+
+        llms = [
+            ChatGoogleGenerativeAI(
+                model=self.gemini_model_name,
+                google_api_key=key,
+                temperature=temperature,
+                max_tokens=8192,
+                max_retries=1,
+            )
+            for key in keys if key.strip()
+        ]
+
+        try:
+            from langchain_groq import ChatGroq
+            groq_keys = []
+            for i in range(1, 10):
+                gk = os.environ.get(f"GROQ_API_KEY_{i}")
+                if gk and gk.strip():
+                    groq_keys.append(gk.strip())
+            gk_single = os.environ.get("GROQ_API_KEY")
+            if gk_single and gk_single.strip() and gk_single.strip() not in groq_keys:
+                groq_keys.append(gk_single.strip())
+            for gk in groq_keys:
+                llms.append(
+                    ChatGroq(
+                        model_name=os.environ.get("POLICY_LLM_MODEL", "llama-3.1-8b-instant"),
+                        groq_api_key=gk,
+                        temperature=temperature,
+                        max_retries=1,
+                    )
+                )
+        except Exception:
+            pass
+
+        if os.environ.get("GCP_PROJECT_ID"):
+            try:
+                from langchain_google_vertexai import ChatVertexAI
+                llms.append(
+                    ChatVertexAI(
+                        model_name=os.environ.get("VERTEX_GEMINI_MODEL", "gemini-2.5-flash"),
+                        project=os.environ.get("GCP_PROJECT_ID"),
+                        location=os.environ.get("VERTEX_LOCATION", "us-central1"),
+                        temperature=temperature,
+                        max_retries=1,
+                    )
+                )
+            except Exception:
+                pass
+
+        if len(llms) > 1:
+            return llms[0].with_fallbacks(llms[1:])
+        return llms[0]
 
     def _cache_get(self, key: str) -> Optional[str]:
         if not self.redis:
@@ -126,19 +190,6 @@ class LLMService:
             err_str = str(e)
             print(f"DEBUG: Exception in route_to_gemini (Gemini): {err_str}")
             logger.error(f"[LLMService] Gemini API call failed across all fallback keys: {e}")
-            try:
-                from api.vertex_ai_client import generate_text_vertexai
-                logger.info("[LLMService] Routing to Vertex AI fallback.")
-                vertex_text = generate_text_vertexai(prompt)
-                if enforce_json:
-                    result = self._extract_robust_json(vertex_text)
-                    self._cache_set(cache_key, json.dumps(result))
-                    return result
-                else:
-                    self._cache_set(cache_key, vertex_text)
-                    return vertex_text
-            except Exception as vertex_e:
-                logger.error(f"[LLMService] Vertex AI fallback also failed: {vertex_e}")
             return None
 
     def route_to_local(self, prompt: str) -> Optional[str]:
@@ -163,14 +214,6 @@ class LLMService:
             return text_response
         except Exception as e:
             logger.error(f"[LLMService] Gemini text call failed across all fallback keys: {e}")
-            try:
-                from api.vertex_ai_client import generate_text_vertexai
-                logger.info("[LLMService] Routing to Vertex AI fallback.")
-                vertex_text = generate_text_vertexai(prompt)
-                self._cache_set(cache_key, vertex_text)
-                return vertex_text
-            except Exception as vertex_e:
-                logger.error(f"[LLMService] Vertex AI fallback also failed: {vertex_e}")
             return None
 
     def route_to_fast_llm(self, prompt: str, enforce_json: bool = False) -> Optional[Any]:
