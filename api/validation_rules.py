@@ -249,8 +249,16 @@ def validate_document(doc_type, extracted_data):
         val = val or {}
         if val.get("value") is None or val.get("value") == "":
             missing_critical.append(field)
-        elif val.get("ocr_confidence", 100) < 60 or val.get("extraction_confidence", 1) < 0.6:
-            low_confidence.append(field)
+        else:
+            ocr_conf = val.get("ocr_confidence")
+            ext_conf = val.get("extraction_confidence")
+            if ocr_conf is None:
+                ocr_conf = 100
+            if ext_conf is None:
+                ext_conf = 1.0
+                
+            if ocr_conf < 60 or ext_conf < 0.6:
+                low_confidence.append(field)
 
     for field in config.get("important", []):
         val = get_nested_value(extracted_data, field)

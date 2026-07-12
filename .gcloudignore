@@ -1,0 +1,56 @@
+# If you would like to upload your .git directory, .gitignore file or files
+# from your .gitignore file, remove the corresponding line
+# below:
+.git
+.gitignore
+
+# Ignore local virtual environments
+.venv/
+venv/
+local_venv/
+env/
+
+# Ignore frontend build and node_modules
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+.next/
+
+# Ignore local secrets and env files
+.env
+*.env
+*.pem
+*.key
+*.p12
+secrets/
+
+# Ignore local scratch/test folders
+legacy/
+scratch/
+tests/
+ocr_test/
+D:\Claim Automation ICICI\ocr_test
+
+# Ignore python caches
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.pytest_cache/
+htmlcov/
+.coverage
+
+# Ignore IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

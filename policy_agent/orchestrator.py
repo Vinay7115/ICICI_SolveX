@@ -26,8 +26,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph, END
-from langchain_groq import ChatGroq
-from langchain_google_genai import ChatGoogleGenerativeAI
+
 from langchain_core.prompts import PromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
 import httpx
@@ -50,76 +49,13 @@ if "GEMINI_API_KEY" in os.environ and "GOOGLE_API_KEY" not in os.environ:
 # ---------------------------------------------------------------------------
 def get_policy_llm():
     """
-    Creates a fresh LLM connection with automatic API key fallback.
-    Prioritizes the 5 Groq API keys in .env (GROQ_API_KEY_1 -> GROQ_API_KEY_5).
-    If one API key exhausts its quota or encounters a 429 rate limit error,
-    LangChain automatically switches to the next key in the fallback list.
-    If all Groq keys fail or are missing, falls back to Gemini API keys.
+    Creates a fresh LLM connection.
+    Switched exclusively to VertexAIFallbackLLM (Vertex AI directly)
+    to bypass the deprecated langchain-google-genai package which forces
+    internal sleeps and causes grpc Segmentation Faults on 429 Quota limits.
     """
-    groq_keys = []
-    for i in range(1, 10):
-        k = os.getenv(f"GROQ_API_KEY_{i}")
-        if k and k.strip() and k.strip() not in groq_keys:
-            groq_keys.append(k.strip())
-
-    keys_str = os.getenv("GROQ_API_KEYS", "")
-    if keys_str:
-        for k in keys_str.split(","):
-            k = k.strip()
-            if k and k not in groq_keys:
-                groq_keys.append(k)
-
-    single_k = os.getenv("GROQ_API_KEY")
-    if single_k and single_k.strip() and single_k.strip() not in groq_keys:
-        groq_keys.append(single_k.strip())
-
-    raw_model = os.getenv(
-        "GROQ_POLICY_MODEL",
-        os.getenv("POLICY_LLM_MODEL", os.getenv("GROQ_MODEL_EXTRACT", "llama-3.3-70b-versatile")),
-    )
-    if raw_model in ("llama3.2", "llama3", "llama-3.2", "gemini-2.5-flash", "gemini-1.5-flash"):
-        groq_model = "llama-3.3-70b-versatile"
-    else:
-        groq_model = raw_model
-
-    llms = []
-    for key in groq_keys:
-        llms.append(
-            ChatGroq(
-                model_name=groq_model,
-                api_key=key,
-                temperature=0,
-                max_retries=1,
-            )
-        )
-
-    gemini_keys = []
-    for i in range(1, 10):
-        gk = os.getenv(f"GEMINI_API_KEY_{i}")
-        if gk and gk.strip() and gk.strip() not in gemini_keys:
-            gemini_keys.append(gk.strip())
-    gem_single = os.getenv("GEMINI_API_KEY")
-    if gem_single and gem_single.strip() and gem_single.strip() not in gemini_keys:
-        gemini_keys.append(gem_single.strip())
-
-    gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    for key in gemini_keys:
-        llms.append(
-            ChatGoogleGenerativeAI(
-                model=gemini_model,
-                google_api_key=key,
-                temperature=0,
-                max_tokens=8192,
-                max_retries=1,
-            )
-        )
-
-    if not llms:
-        raise ValueError("No GROQ_API_KEY_1..5 or GEMINI_API_KEY found in environment for policy_agent.")
-
-    if len(llms) > 1:
-        return llms[0].with_fallbacks(llms[1:])
-    return llms[0]
+    from .rag_pipeline import VertexAIFallbackLLM
+    return VertexAIFallbackLLM()
 
 
 # =============================================================================

@@ -50,15 +50,21 @@ def _run_extraction(ocr_json: Dict[str, Any], target_schema: Dict[str, Any], pro
     
     generation_config = GenerationConfig(
         response_mime_type="application/json",
-        max_output_tokens=8192
+        max_output_tokens=65536
     )
+    
+    text_content = ocr_json.get("text", "") if isinstance(ocr_json, dict) else str(ocr_json)
+    conf_text = ocr_json.get("conf_text", "") if isinstance(ocr_json, dict) else ""
     
     prompt = f"""
     You are an expert document data extraction engine.
-    Extract structured data from the provided Google Cloud Document AI OCR JSON.
+    Extract structured data from the provided Google Cloud Document AI output.
     
-    OCR JSON:
-    {json.dumps(ocr_json, indent=2)}
+    DOCUMENT TEXT:
+    {text_content}
+    
+    CONFIDENCE MAP (Word|Confidence):
+    {conf_text}
     
     OUTPUT TEMPLATE:
     {json.dumps(target_schema, indent=2)}
@@ -77,7 +83,10 @@ def _run_extraction(ocr_json: Dict[str, Any], target_schema: Dict[str, Any], pro
     3. CHECKBOXES & MULTIPLE CHOICE: For boolean fields, output true/false. For multiple-choice fields (e.g. ☑ Option A, ☐ Option B), extract ONLY the checked option text (the one with ☑ or [x]), entirely ignoring unchecked ones.
     4. DEPENDENCY LOGIC: If a boolean field (e.g. Hospitalization) is false, leave its dependent details strictly null. Do not hallucinate.
     5. INDIAN PREFIXES: S/O, D/O -> FatherName. W/O, H/O -> SpouseName. C/O -> GuardianName.
-    6. CONFIDENCE MATH: Set `ocr_confidence` (0-100) by looking up the extracted words in the `conf_text` field (formatted as Word|Confidence) to find their exact OCR confidence. If the value is not found, set it to 0. If the value is found but OCR confidence is missing, set it to 50. Set `extraction_confidence` (0.0-1.0) based on extraction certainty, default to 0.0 if not found, or 0.5 if missing. NEVER use null for confidence scores!
+    6. CONFIDENCE MATH: Set `ocr_confidence` (0-100) by looking up the extracted words in the CONFIDENCE MAP (formatted as Word|Confidence) to find their exact OCR confidence. If the value is not found, set it to 0. If the value is found but OCR confidence is missing, set it to 50. Set `extraction_confidence` (0.0-1.0) based on extraction certainty, default to 0.0 if not found, or 0.5 if missing. NEVER use null for confidence scores!
+    7. UNMAPPED FIELDS: Populate the "UnmappedFields" array with any important information present in the document that does not map to any schema field. Each entry must follow this exact structure:
+       {{"key": "Descriptive Name", "value": "Extracted Value", "ocr_confidence": 100, "extraction_confidence": 1.0, "source_text": "raw string", "reason": "why it didn't map"}}
+       Do NOT add these extra fields to "LowConfidenceFields" under any circumstances. Add extra unmapped fields to "UnmappedFields" only.
     """
     
     safety_settings = {
@@ -140,39 +149,35 @@ def generate_text_vertexai(prompt: str) -> str:
     if not project_id:
         raise ValueError("GCP_PROJECT_ID is missing in environment variables.")
         
-    import time
-    max_retries = 3
-    for attempt in range(max_retries):
-        try:
-            vertexai.init(project=project_id, location=location)
-            model = GenerativeModel("gemini-2.5-flash")
-            generation_config = GenerationConfig(response_mime_type="application/json")
-            safety_settings = {
-                HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_NONE,
-                HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_NONE,
-                HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_NONE,
-                HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_NONE,
-            }
-            response = model.generate_content(prompt, generation_config=generation_config, safety_settings=safety_settings)
+    try:
+        vertexai.init(project=project_id, location=location)
+        model = GenerativeModel("gemini-2.5-flash")
+        generation_config = GenerationConfig(
+            response_mime_type="application/json",
+            max_output_tokens=65536
+        )
+        safety_settings = {
+            HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_NONE,
+            HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_NONE,
+            HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_NONE,
+            HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_NONE,
+        }
+        response = model.generate_content(prompt, generation_config=generation_config, safety_settings=safety_settings)
+        
+        if hasattr(response, "prompt_feedback") and response.prompt_feedback.block_reason:
+            raise ValueError(f"Prompt blocked by safety filters: {response.prompt_feedback.block_reason}")
             
-            if hasattr(response, "prompt_feedback") and response.prompt_feedback.block_reason:
-                raise ValueError(f"Prompt blocked by safety filters: {response.prompt_feedback.block_reason}")
-                
-            text = response.text.strip()
-            if text.startswith("```json"):
-                text = text[7:]
-            if text.startswith("```"):
-                text = text[3:]
-            if text.endswith("```"):
-                text = text[:-3]
-            return text.strip()
-            
-        except Exception as e:
-            if "429" in str(e) or "quota" in str(e).lower():
-                if attempt < max_retries - 1:
-                    print(f"Vertex AI 429 Quota Exceeded. Retrying in {5 * (attempt + 1)} seconds...")
-                    time.sleep(5 * (attempt + 1))
-                    continue
-            if "credentials" in str(e).lower() or "auth" in str(e).lower() or "defaultcredentials" in str(e).lower():
-                raise ValueError(f"Vertex AI Authentication Failed: Please check GOOGLE_APPLICATION_CREDENTIALS in your .env file. Underlying error: {str(e)}")
-            raise e
+        text = response.text.strip()
+        if text.startswith("```json"):
+            text = text[7:]
+        if text.startswith("```"):
+            text = text[3:]
+        if text.endswith("```"):
+            text = text[:-3]
+        return text.strip()
+        
+    except Exception as e:
+        if "credentials" in str(e).lower() or "auth" in str(e).lower() or "defaultcredentials" in str(e).lower():
+            raise ValueError(f"Vertex AI Authentication Failed: Please check GOOGLE_APPLICATION_CREDENTIALS in your .env file. Underlying error: {str(e)}")
+        raise e
+

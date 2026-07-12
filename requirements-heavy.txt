@@ -1,0 +1,11 @@
+# Local Development & Heavy Backend Features
+# These are kept out of requirements-runtime.txt to keep Cloud Run fast and avoid container bloat.
+
+# Database & Graph Connectors
+sqlalchemy>=2.0              # Postgres Service
+psycopg2-binary>=2.9         # Postgres Driver
+redis>=5.0                   # Redis Cache Service
+neo4j>=5.14                  # Graph Intelligence Store
+
+# Alternative Local LLMs
+langchain-ollama>=0.1        # Local LLM Inference

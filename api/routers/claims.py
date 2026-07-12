@@ -5527,28 +5527,25 @@ def run_claims_ocr(
         if doc_type in ["IDENTITY_PROOF", "ADDRESS_PROOF"]:
             schema_key = "GENERIC_IDENTITY"
 
-        is_huggingface = False
+        is_huggingface = True
         supports_response_format = False
-        api_key = None
+        api_key = get_next_hf_key()
 
-        # For text extraction, Groq is primary
-        api_key = get_next_groq_key()
-        is_huggingface = False
         if not api_key:
-            print("[LLM ROUTER] provider=none (no API key configured)")
-            print("Skipping LLM extraction: GROQ_API_KEY is not set.")
+            print("[LLM ROUTER] provider=none (no HF_API_KEY configured)")
+            print("Skipping LLM extraction: HF_API_KEY is not set.")
             api_key = None
         else:
-            llm_provider = "groq"
-            llm_model = os.getenv("GROQ_MODEL_EXTRACT", "llama-3.1-8b-instant")
-            print(f"[LLM ROUTER] provider=groq timeout_s={llm_request_timeout_s} retries={llm_retry_count}")
+            llm_provider = "huggingface"
+            llm_model = os.getenv("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-7B-Instruct")
+            print(f"[LLM ROUTER] provider=huggingface timeout_s={llm_request_timeout_s} retries={llm_retry_count}")
             client = OpenAI(
-                base_url="https://api.groq.com/openai/v1",
+                base_url="https://router.huggingface.co/v1",
                 api_key=api_key,
                 timeout=llm_request_timeout_s,
                 max_retries=0,
             )
-            supports_response_format = True
+            supports_response_format = False
         print(f"[LLM DECISION] provider={llm_provider or 'none'} model={llm_model or 'none'} schema_key={schema_key or 'none'}")
 
         if schema_key and api_key:
@@ -5757,91 +5754,11 @@ def run_claims_ocr(
                         payload["UnmappedFields"] = []
                     return apply_backend_schema_metadata(payload, schema_key, filename, request_id, pages_result)
 
-                def try_cloud_fallback(reason: str):
-                    nonlocal fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason
-                    if not hf_fallback_key:
-                        llm_fallback_reason = "cloud_fallback_no_api_key"
-                        return None, None
-
-                    try:
-                        fallback_client = OpenAI(
-                            base_url="https://router.huggingface.co/v1",
-                            api_key=hf_fallback_key,
-                            timeout=llm_request_timeout_s,
-                            max_retries=0,
-                        )
-                        fallback_kwargs = {
-                            "model": fallback_model,
-                            "messages": [
-                                {"role": "system", "content": "You are a precise JSON data extraction engine."},
-                                {"role": "user", "content": prompt},
-                            ],
-                            "temperature": 0.0,
-                        }
-
-                        fallback_start = time.time()
-                        fallback_response = call_llm_with_retry(
-                            fallback_client,
-                            fallback_kwargs,
-                            "fallback_extraction",
-                            provider_override="huggingface",
-                        )
-                        fallback_extraction_ms = int((time.time() - fallback_start) * 1000)
-                        fallback_text = fallback_response.choices[0].message.content
-                        fallback_data = json.loads(fallback_text)
-
-                        if not isinstance(fallback_data, dict):
-                            llm_fallback_reason = "cloud_fallback_invalid_json"
-                            return None, None
-
-                        fallback_data = normalize_extracted_payload(fallback_data)
-                        fallback_validation_result = validate_document(doc_type, fallback_data)
-                        if fallback_validation_result.get("status") != "OK":
-                            llm_fallback_reason = "cloud_fallback_validation_failed"
-                            return None, fallback_validation_result
-
-                        llm_provider = "huggingface"
-                        llm_model = fallback_model
-                        llm_fallback_used = True
-                        llm_fallback_reason = reason
-                        print(f"[LLM FALLBACK] provider=huggingface model={fallback_model} reason={reason}")
-                        return fallback_data, None
-                    except Exception as fallback_exc:
-                        print(f"[LLM FALLBACK ERROR] req={request_id} error={fallback_exc}")
-                        try:
-                            from api.vertex_ai_client import generate_text_vertexai
-                            print(f"[LLM VERTEX FALLBACK] req={request_id} routing to Vertex AI.")
-                            vertex_start = time.time()
-                            
-                            vertex_resp = generate_text_vertexai(prompt)
-                            
-                            if vertex_resp:
-                                fallback_extraction_ms = int((time.time() - vertex_start) * 1000)
-                                fallback_data, fallback_validation, parse_error = parse_payload(
-                                    vertex_resp,
-                                    "vertex_ai",
-                                    run_validation=True,
-                                )
-                                if fallback_data is not None:
-                                    llm_provider = "vertex_ai"
-                                    llm_model = "gemini-2.5-flash"
-                                    llm_fallback_used = True
-                                    llm_fallback_reason = reason
-                                    print(f"[LLM VERTEX FALLBACK SUCCESS] req={request_id}")
-                                    return fallback_data, None
-                                llm_fallback_reason = f"vertex_fallback_{parse_error or 'validation_failed'}"
-                                return None, fallback_validation
-                        except Exception as vertex_exc:
-                            print(f"[LLM VERTEX ERROR] req={request_id} error={vertex_exc}")
-
-                        llm_fallback_reason = "cloud_fallback_error"
-                        return None, None
-
                 def parse_candidate_payload(raw_text: Optional[str], provider_name: str):
                     if raw_text is None:
                         return None, None, "empty_response"
                     try:
-                        payload_text = clean_json_response(raw_text) if provider_name == "huggingface" else raw_text
+                        payload_text = clean_json_response(raw_text) if provider_name.startswith("huggingface") else raw_text
                         candidate_data = json.loads(payload_text)
                         if not isinstance(candidate_data, dict):
                             return None, None, "invalid_json"
@@ -5855,16 +5772,46 @@ def run_claims_ocr(
                     except Exception:
                         return None, None, "parse_error"
 
+                def try_cloud_fallback(reason: str):
+                    nonlocal fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason
+                    print(f"[LLM VERTEX FALLBACK] req={request_id} routing to Vertex AI. Reason={reason}")
+                    try:
+                        from api.vertex_ai_client import generate_text_vertexai
+                        vertex_start = time.time()
+                        vertex_resp = generate_text_vertexai(prompt)
+                        if vertex_resp:
+                            fallback_extraction_ms = int((time.time() - vertex_start) * 1000)
+                            fallback_data, fallback_validation, parse_error = parse_candidate_payload(vertex_resp, "vertex_ai")
+                            if fallback_data is not None:
+                                llm_provider = "vertex_ai"
+                                llm_model = "gemini-2.5-flash"
+                                llm_fallback_used = True
+                                llm_fallback_reason = reason
+                                print(f"[LLM VERTEX FALLBACK SUCCESS] req={request_id}")
+                                return fallback_data, None
+                            llm_fallback_reason = f"vertex_fallback_{parse_error or 'validation_failed'}"
+                            return None, fallback_validation
+                    except Exception as vertex_exc:
+                        print(f"[LLM VERTEX ERROR] req={request_id} error={vertex_exc}")
+                    llm_fallback_reason = "cloud_fallback_error"
+                    return None, None
+
                 def run_parallel_hedged_extraction():
                     nonlocal extraction_ms, fallback_extraction_ms, llm_provider, llm_model, llm_fallback_used, llm_fallback_reason, parallel_json_used
-                    if not (parallel_json_extraction and fallback_enabled and hf_fallback_key):
+                    if not (parallel_json_extraction and hf_fallback_key):
                         return None, None, None
 
                     parallel_json_used = True
-                    print("[LLM PARALLEL] providers=groq+huggingface mode=hedged")
+                    print("[LLM PARALLEL] providers=huggingface+huggingface mode=hedged")
+                    
+                    # Try to use a different HF key for parallel to avoid rate limiting
+                    fallback_key = get_next_hf_key()
+                    if not fallback_key:
+                        fallback_key = hf_fallback_key
+                        
                     fallback_client = OpenAI(
                         base_url="https://router.huggingface.co/v1",
-                        api_key=hf_fallback_key,
+                        api_key=fallback_key,
                         timeout=llm_request_timeout_s,
                         max_retries=0,
                     )
@@ -5878,11 +5825,11 @@ def run_claims_ocr(
                     }
 
                     executor = ThreadPoolExecutor(max_workers=2)
-                    start_hf = time.time()
-                    start_openai = time.time()
+                    start_primary = time.time()
+                    start_fallback = time.time()
                     futures = {
-                        executor.submit(call_llm_with_retry, client, kwargs, "extraction_parallel", "groq"): ("groq", llm_model, start_hf),
-                        executor.submit(call_llm_with_retry, fallback_client, fallback_kwargs, "extraction_parallel", "huggingface"): ("huggingface", fallback_model, start_openai),
+                        executor.submit(call_llm_with_retry, client, kwargs, "extraction_parallel", "huggingface"): ("huggingface", llm_model, start_primary),
+                        executor.submit(call_llm_with_retry, fallback_client, fallback_kwargs, "extraction_parallel", "huggingface_fallback"): ("huggingface_fallback", fallback_model, start_fallback),
                     }
                     first_validation_failure = None
                     saw_invalid_json = False
@@ -5907,7 +5854,7 @@ def run_claims_ocr(
 
                             candidate_data, validation_failure, parse_error = parse_candidate_payload(response_text, provider_name)
                             if candidate_data is not None:
-                                if provider_name == "huggingface":
+                                if provider_name != "huggingface":
                                     llm_provider = "huggingface"
                                     llm_model = model_name
                                     llm_fallback_used = True
