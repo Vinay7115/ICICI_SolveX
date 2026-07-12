@@ -835,13 +835,12 @@ Array fields: return a JSON array; scalar elements use the four-key structure; o
 12. MRZ / BARCODES — if present, extract verbatim into dedicated schema fields. MRZ overrides conflicting human-readable fields; note conflicts in AdditionalRemarks.
 13. BOILERPLATE — do not extract legal notices, warnings, instructions, or printed boilerplate.
 14. CONFIDENCE MATH:
-    - ocr_confidence: average confidence of the exact source words from CONF_TEXT, rounded to 2 decimal places. If words are not in CONF_TEXT, set null and add to LowConfidenceFields.
+    - ocr_confidence: average confidence of the exact source words from CONF_TEXT, rounded to 2 decimal places. If words are not in CONF_TEXT, set null.
     - extraction_confidence: 0.95–1.0 = label clear + value unambiguous | 0.80–0.94 = slightly ambiguous | 0.60–0.79 = inferred from context | 0.40–0.59 = best guess | 0.0–0.39 = very uncertain.
     - These two scores are independent.
 15. UNMAPPED FIELDS — populate UnmappedFields with genuine document data that has no schema field. Each entry: {{"key": "<name>", "value": "<val>", "ocr_confidence": <float>, "extraction_confidence": <float>, "source_text": "<raw>", "reason": "<why it does not map>"}}. Exclude boilerplate, labels, and noise.
-16. LOW CONFIDENCE FLAGS — add to LowConfidenceFields the dot-path of any field where ocr_confidence < 70 OR extraction_confidence < 0.65. Example: ["LifeAssured.DateOfDeath", "Claimant.PAN"].
-17. DEATH CATEGORY (ClaimantStatementForm and DeathCertificate only) — populate DeathCategory with exactly "NATURAL_OR_MEDICAL" (illness, disease, medical condition) or "UNNATURAL" (accident, fall, drowning, murder, suicide, poisoning, burns, electrocution, etc.), based solely on CauseOfDeath and NatureOfDeath text. If absent/illegible, set null + extraction_confidence 0.0.
-18. DUPLICATE SCHEMA FIELDS — if the schema has overlapping fields (e.g. AadhaarNumber vs MaskedAadhaarNumber), populate each strictly by its own definition. If only one version is visible, leave the other null.
+16. DEATH CATEGORY (ClaimantStatementForm and DeathCertificate only) — populate DeathCategory with exactly "NATURAL_OR_MEDICAL" (illness, disease, medical condition) or "UNNATURAL" (accident, fall, drowning, murder, suicide, poisoning, burns, electrocution, etc.), based solely on CauseOfDeath and NatureOfDeath text. If absent/illegible, set null + extraction_confidence 0.0.
+17. DUPLICATE SCHEMA FIELDS — if the schema has overlapping fields (e.g. AadhaarNumber vs MaskedAadhaarNumber), populate each strictly by its own definition. If only one version is visible, leave the other null.
 
 ## SCHEMA
 {SCHEMA}
@@ -872,7 +871,7 @@ Return ONLY valid JSON matching the schema. No markdown, no explanation.
 9. INDIAN NAME PREFIXES — S/O,D/O→FatherName | W/O,H/O→SpouseName | C/O→GuardianName | M/O→MotherName.
 10. ADDRESS: populate each level only with its own value, never duplicate across levels.
 11. BOILERPLATE (legal text, instructions, warnings) — ignore entirely.
-12. LowConfidenceFields — list dot-paths where ocr_confidence<70 OR extraction_confidence<0.65.
+12. UNMAPPED FIELDS — populate UnmappedFields with genuine document data that has no schema field. Each entry: {{"key": "<name>", "value": "<val>", "ocr_confidence": <float or null>, "extraction_confidence": <float>, "source_text": "<raw>", "reason": "<why it does not map>"}}. Only real extracted values — no boilerplate, labels, or absent fields.
 13. DEATH CATEGORY — if schema contains DeathCategory, populate with "NATURAL_OR_MEDICAL" or "UNNATURAL" based on CauseOfDeath/NatureOfDeath text; null if absent.
 
 ## SCHEMA
@@ -900,7 +899,7 @@ Return ONLY valid JSON matching SECTION_SCHEMA. No markdown, no explanation.
 6. DEPENDENCY LOGIC: if a parent boolean is false/null, all its child fields must be null.
 7. INDIAN NAME PREFIXES — S/O,D/O→FatherName | W/O,H/O→SpouseName | C/O→GuardianName.
 8. NO CROSS-FIELD CONTAMINATION — only extract each value from its own context.
-9. LowConfidenceFields — list dot-paths where ocr_confidence<70 OR extraction_confidence<0.65.
+9. UNMAPPED FIELDS — populate UnmappedFields with genuine document data that has no schema field. Each entry: {{"key": "<name>", "value": "<val>", "ocr_confidence": <float or null>, "extraction_confidence": <float>, "source_text": "<raw>", "reason": "<why it does not map>"}}. Only real extracted values — no boilerplate, labels, or absent fields.
 
 ## SECTION_SCHEMA
 {SECTION_SCHEMA}

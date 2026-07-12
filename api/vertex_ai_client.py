@@ -107,10 +107,9 @@ Array fields: return a JSON array; scalar elements use the four-key structure; o
     - ocr_confidence: look up the extracted words in CONFIDENCE MAP, average their scores, round to 2 decimal places. If words not found in map, set null.
     - extraction_confidence: 0.95-1.0 = label clear + value unambiguous | 0.80-0.94 = slightly ambiguous | 0.60-0.79 = inferred from context | 0.40-0.59 = best guess | 0.0-0.39 = very uncertain.
     - These two scores are fully independent.
-15. UNMAPPED FIELDS — populate UnmappedFields with genuine document data that has no schema field. Each entry: {{"key": "<name>", "value": "<val>", "ocr_confidence": <float or null>, "extraction_confidence": <float>, "source_text": "<raw>", "reason": "<why it does not map>"}}. Exclude boilerplate, labels, and noise.
-16. LOW CONFIDENCE FLAGS — add to LowConfidenceFields the dot-path of any field where ocr_confidence < 70 OR extraction_confidence < 0.65. Example: ["LifeAssured.DateOfDeath", "Claimant.PAN"].
-17. DEATH CATEGORY (ClaimantStatementForm and DeathCertificate only) — populate DeathCategory with exactly "NATURAL_OR_MEDICAL" (illness, disease, medical condition) or "UNNATURAL" (accident, fall, drowning, murder, suicide, poisoning, burns, electrocution, etc.), based solely on CauseOfDeath and NatureOfDeath text. If absent/illegible, set null + extraction_confidence 0.0.
-18. DUPLICATE SCHEMA FIELDS — if the schema has overlapping fields (e.g. AadhaarNumber vs MaskedAadhaarNumber), populate each strictly by its own definition. If only one version is visible, leave the other null.
+15. UNMAPPED FIELDS — populate UnmappedFields with genuine document data that has no schema field. Each entry: {{"key": "<name>", "value": "<val>", "ocr_confidence": <float or null>, "extraction_confidence": <float>, "source_text": "<raw>", "reason": "<why it does not map>"}}. Only real extracted values — exclude boilerplate, labels, noise, and absent fields.
+16. DEATH CATEGORY (ClaimantStatementForm and DeathCertificate only) — populate DeathCategory with exactly "NATURAL_OR_MEDICAL" (illness, disease, medical condition) or "UNNATURAL" (accident, fall, drowning, murder, suicide, poisoning, burns, electrocution, etc.), based solely on CauseOfDeath and NatureOfDeath text. If absent/illegible, set null + extraction_confidence 0.0.
+17. DUPLICATE SCHEMA FIELDS — if the schema has overlapping fields (e.g. AadhaarNumber vs MaskedAadhaarNumber), populate each strictly by its own definition. If only one version is visible, leave the other null.
 
 ## SCHEMA (OUTPUT TEMPLATE)
 {json.dumps(target_schema, indent=2)}
