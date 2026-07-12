@@ -831,6 +831,7 @@ Array fields: return a JSON array; scalar elements use the four-key structure; o
 9. DEPENDENCY LOGIC — if a parent boolean field is false/null, all its dependent detail fields must be null.
 10. INDIAN NAME PREFIXES — S/O, D/O → FatherName | W/O, H/O → SpouseName | C/O → GuardianName/CareOf | M/O → MotherName.
 11. ADDRESS HIERARCHY — populate each address level (House/Building/Street/Area/VillageTownCity/District/State/Country/Pincode) only with its own value. Never duplicate a value across levels. If a level is absent, set null.
+    Address prefix shortcuts: Vill./Village → VillageTownCity | Po./P.O. → PostOffice | Dist. → District | Pin → Pincode | Mob./Ph. → MobileNumber.
 12. MRZ / BARCODES — if present, extract verbatim into dedicated schema fields. MRZ overrides conflicting human-readable fields; note conflicts in AdditionalRemarks.
 13. BOILERPLATE — do not extract legal notices, warnings, instructions, or printed boilerplate.
 14. CONFIDENCE MATH:
