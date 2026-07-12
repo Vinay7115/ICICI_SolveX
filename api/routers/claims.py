@@ -4534,11 +4534,18 @@ def recompute_pipeline_batch_logic(batch: Dict[str, Any]) -> None:
     ):
         payload = batch.get("next_step_claim_case_payload")
         if isinstance(payload, dict):
-            batch["analysis_result"] = {
+            running_state = {
                 "status": "running",
                 "started_at": time.time(),
             }
+            batch["analysis_result"] = running_state
             bid = batch.get("batch_id", "")
+            
+            # CRITICAL FIX: Persist the running state to Firestore immediately!
+            # Otherwise, every GET /pipeline/{batch_id} polling request reads
+            # a None analysis_result and spawns a brand new identical thread.
+            pipeline_store.update_analysis_result(bid, running_state)
+            
             threading.Thread(
                 target=_run_fraud_and_policy_background,
                 args=(bid, payload),
