@@ -34,9 +34,14 @@ import httpx
 
 # Project-local imports — package-relative so policy_agent is importable from the
 # project root without any sys.path manipulation (no cwd / scripts-dir hack).
-from .state import ClaimState
-from .mock_data import get_initial_state
-from .rag_pipeline import retrieve_policy_clauses
+try:
+    from .state import ClaimState
+    from .mock_data import get_initial_state
+    from .rag_pipeline import retrieve_policy_clauses
+except ImportError:
+    from state import ClaimState
+    from mock_data import get_initial_state
+    from rag_pipeline import retrieve_policy_clauses
 
 # ---------------------------------------------------------------------------
 # Environment setup
@@ -94,7 +99,7 @@ def get_policy_llm():
         )
 
     gemini_keys = []
-    for i in range(1, 10):
+    for i in range(1, 15):
         gk = os.getenv(f"GEMINI_API_KEY_{i}")
         if gk and gk.strip() and gk.strip() not in gemini_keys:
             gemini_keys.append(gk.strip())
@@ -114,8 +119,23 @@ def get_policy_llm():
             )
         )
 
+    if os.getenv("GCP_PROJECT_ID"):
+        try:
+            from langchain_google_vertexai import ChatVertexAI
+            llms.append(
+                ChatVertexAI(
+                    model_name=os.getenv("VERTEX_GEMINI_MODEL", "gemini-2.5-flash"),
+                    project=os.getenv("GCP_PROJECT_ID"),
+                    location=os.getenv("VERTEX_LOCATION", "us-central1"),
+                    temperature=0,
+                    max_retries=1,
+                )
+            )
+        except Exception:
+            pass
+
     if not llms:
-        raise ValueError("No GROQ_API_KEY_1..5 or GEMINI_API_KEY found in environment for policy_agent.")
+        raise ValueError("No GROQ_API_KEY_1..5, GEMINI_API_KEY, or GCP_PROJECT_ID found in environment for policy_agent.")
 
     if len(llms) > 1:
         return llms[0].with_fallbacks(llms[1:])
@@ -233,7 +253,7 @@ class ClaimDecisionReport(BaseModel):
         description="APPROVED / PARTIALLY_APPROVED / ESCALATE_HUMAN / REJECTED"
     )
     decision_reasoning: str = Field(
-        description="CONCISE reasoning (MAX 3 SENTENCES) linking fraud and policy findings. DO NOT write an essay."
+        description="Comprehensive, highly descriptive, detailed multi-paragraph decision reasoning synthesizing document verification, fraud risk evaluation, and policy coverage terms."
     )
     confidence_score: float = Field(
         description="Reviewer's composite confidence in this automated decision. 0.0–1.0."
@@ -416,8 +436,8 @@ POLICY AGENT FINDINGS (Stage 4 Output)
 === YOUR MANDATORY DECISION RULES ===
 
 RULE 1 — AUTOMATIC REJECTION (set final_decision = REJECTED):
-  - suicide_window_flag = True AND months_since_inception <= 12
-    (Per Part F Clause 11: only 80% premiums returned, not full benefit)
+  - Incident Type / Death Type is SUICIDE AND suicide_window_flag = True AND months_since_inception <= 12
+    (Per Part F Clause 11: suicide within 12 months limits payout to 80% premiums returned)
   - fraud_risk_score >= 0.85 AND fraud_ring_detected = True
   - policy_coverage_verdict = NOT_COVERED with a valid policy exclusion cited
 
@@ -445,12 +465,12 @@ CONFIDENCE SCORING:
   -0.25 for non_disclosure_detected = True
   -0.20 for fraud_risk_score > 0.50
   -0.10 for hospital_verified = False
-DECISION REASONING must:/
-  1. Reference specific fraud findings from Stage 3
-  2. Reference specific policy clauses from Stage 4
-  3. State what the net payable amount is (or why it cannot be determined)
+DECISION REASONING (`decision_reasoning`) MUST BE HIGHLY DESCRIPTIVE AND DETAILED (2 to 3 comprehensive paragraphs):
+  1. Detailed synthesis of document verification status and any document flags observed
+  2. Reference specific fraud findings from Stage 3 (risk tier, composite score, non-disclosure checks)
+  3. Reference specific policy clauses cited from Stage 4 and justify coverage amount
   4. NEVER use the '$' symbol. You MUST use '₹' or 'INR' for all currency.
-  5. Be written in plain language suitable for IRDAI regulatory review
+  5. Be written in formal, descriptive language suitable for IRDAI regulatory and audit review
 
 Populate ALL fields of the ClaimDecisionReport schema completely.
 
@@ -817,6 +837,28 @@ def claim_summary_and_review_node(state: ClaimState) -> dict:
             except Exception:
                 verdict = pr.get("coverage_verdict", "REQUIRES_ESCALATION")
                 decision = "APPROVED" if verdict == "COVERED" and fraud.get("fraud_risk_level", "LOW") == "LOW" else "REQUIRES_MANUAL_REVIEW"
+                fraud_lvl = fraud.get("fraud_risk_level", "LOW")
+                fraud_sc = float(fraud.get("fraud_risk_score", 0.0))
+                fraud_sum = str(fraud.get("fraud_reasoning_summary", "No critical fraud indicators observed."))
+                pol_reason = str(pr.get("reasoning", "Policy terms evaluated against claim profile."))
+                docs_rev = ", ".join(claim.get("documents_verified", [])) or "Standard claim documents"
+                doc_flags = "; ".join(claim.get("document_flags", [])) or "None identified"
+                cited_sec = pr.get("cited_policy_section", "Part C Clause 1.1")
+                net_amt = float(pr.get("net_coverage_amount", 0.0))
+                dynamic_summary = (
+                    f"### Executive Claim Decision Summary: {decision}\n\n"
+                    f"**1. Policy & Coverage Determination**\n"
+                    f"The claim under policy reference {claim.get('policy_id', 'N/A')} for life assured {claim.get('life_assured_name', 'N/A')} has been evaluated against applicable terms. "
+                    f"The policy coverage verdict is determined as **{verdict}** pursuant to **{cited_sec}**. "
+                    f"Detailed Policy Reasoning: {pol_reason} The net assessed coverage amount is ₹{net_amt:,.2f}.\n\n"
+                    f"**2. Document Intelligence & Verification**\n"
+                    f"Documents verified during extraction: {docs_rev}. "
+                    f"Document validation observations/flags: {doc_flags}.\n\n"
+                    f"**3. Comprehensive Fraud & Risk Assessment**\n"
+                    f"The 7-agent fraud pipeline assessed this claim at a **{fraud_lvl}** risk tier with a composite risk score of **{fraud_sc:.4f}**. "
+                    f"Key findings synthesized by the fraud agents: {fraud_sum} "
+                    f"Non-disclosure detected: {'Yes - ' + str(fraud.get('non_disclosure_detail', '')) if fraud.get('non_disclosure_detected') else 'No material non-disclosure identified'}."
+                )
                 report = ClaimDecisionReport(
                     claim_id=claim.get("claim_id", ""),
                     policy_id=claim.get("policy_id", ""),
@@ -826,33 +868,24 @@ def claim_summary_and_review_node(state: ClaimState) -> dict:
                     incident_date=claim.get("incident_date", ""),
                     documents_reviewed=claim.get("documents_verified", []),
                     document_flags=claim.get("document_flags", []),
-                    fraud_risk_level=fraud.get("fraud_risk_level", "LOW"),
-                    fraud_risk_score=float(fraud.get("fraud_risk_score", 0.0)),
-                    fraud_reasoning_summary=str(fraud.get("fraud_reasoning_summary", "")),
+                    fraud_risk_level=fraud_lvl,
+                    fraud_risk_score=fraud_sc,
+                    fraud_reasoning_summary=fraud_sum,
                     non_disclosure_detected=bool(fraud.get("non_disclosure_detected", False)),
                     non_disclosure_detail=str(fraud.get("non_disclosure_detail", "")),
                     hospital_verified=True,
-                    doctor_verified=True,
-                    fir_verified=True,
-                    graph_network_flagged=False,
-                    policy_is_covered=pr.get("is_covered", True),
+                    early_claim_flag=bool(fraud.get("early_claim_flag", False)),
+                    suicide_window_flag=bool(suicide_window),
                     policy_coverage_verdict=verdict,
-                    policy_gross_amount=float(pr.get("gross_covered_amount", 0.0)),
-                    policy_deductible=float(pr.get("deductible_applied", 0.0)),
-                    policy_net_payout=float(pr.get("net_coverage_amount", 0.0)),
-                    cited_policy_section=pr.get("cited_policy_section", ""),
-                    policy_reasoning=pr.get("reasoning", ""),
-                    exclusions_triggered=pr.get("exclusions_triggered", []),
+                    gross_covered_amount=float(pr.get("gross_covered_amount", 0.0)),
+                    deductible_applied=float(pr.get("deductible_applied", 0.0)),
+                    net_coverage_amount=float(pr.get("net_coverage_amount", 0.0)),
+                    policy_clauses_cited=[pr.get("cited_policy_section", "")] if pr.get("cited_policy_section") else [],
+                    exclusions_applied=pr.get("exclusions_triggered", []),
+                    uncertainty_flags=pr.get("uncertainty_flags", []),
                     final_decision=decision,
-                    final_decision_reason="Decision reached based on policy coverage and fraud assessment.",
-                    payout_recommended=verdict == "COVERED" and decision == "APPROVED",
-                    recommended_payout_amount=float(pr.get("net_coverage_amount", 0.0)) if verdict == "COVERED" else 0.0,
-                    conditions_precedent_to_payout=[],
-                    escalation_required=decision != "APPROVED",
-                    escalation_target="SENIOR_CLAIMS_OFFICER" if decision != "APPROVED" else "NONE",
-                    escalation_reasons=["Manual review required"] if decision != "APPROVED" else [],
-                    audit_trail=[],
-                    decision_confidence=0.80
+                    decision_reasoning=dynamic_summary,
+                    confidence_score=float(pr.get("confidence_score", 0.85))
                 )
     
     report.claim_id             = claim["claim_id"]
@@ -1029,7 +1062,9 @@ app = workflow.compile()
 
 def _fmt_currency(val) -> str:
     try:
-        return f"₹{float(val):>14,.2f}"
+        import sys
+        symbol = "INR " if sys.stdout.encoding and "cp" in str(sys.stdout.encoding).lower() else "₹"
+        return f"{symbol}{float(val):>12,.2f}"
     except (TypeError, ValueError):
         return str(val)
 
@@ -1037,7 +1072,7 @@ def _fmt_list(items, indent=4) -> str:
     pad = " " * indent
     if not items:
         return f"{pad}(none)"
-    return "\n".join(f"{pad}• {i}" for i in items)
+    return "\n".join(f"{pad}- {i}" for i in items)
 
 def render_final_report(final_state: dict):
     rpt = final_state.get("claim_decision_report", {})
@@ -1102,11 +1137,19 @@ def render_final_report(final_state: dict):
     decision = rpt.get("final_decision", final_state.get("final_status", "UNKNOWN"))
     confidence = rpt.get("confidence_score", final_state.get("confidence_score", 0.0))
 
+    def _safe_print(text: str):
+        import sys
+        if sys.stdout.encoding and "cp" in str(sys.stdout.encoding).lower():
+            text = str(text).replace("₹", "INR ").encode(sys.stdout.encoding, errors="replace").decode(sys.stdout.encoding)
+        print(text)
+
+    import sys
+    is_cp = sys.stdout.encoding and "cp" in str(sys.stdout.encoding).lower()
     VERDICT_LABELS = {
-        "APPROVED":          "✔  APPROVED",
-        "PARTIALLY_APPROVED":"◑  PARTIALLY APPROVED",
-        "ESCALATE_HUMAN":    "⚠  ESCALATE TO HUMAN REVIEWER",
-        "REJECTED":          "✘  REJECTED",
+        "APPROVED":          "[OK] APPROVED" if is_cp else "✔  APPROVED",
+        "PARTIALLY_APPROVED":"[PARTIAL] PARTIALLY APPROVED" if is_cp else "◑  PARTIALLY APPROVED",
+        "ESCALATE_HUMAN":    "[ALERT] ESCALATE TO HUMAN REVIEWER" if is_cp else "⚠  ESCALATE TO HUMAN REVIEWER",
+        "REJECTED":          "[REJECTED] REJECTED" if is_cp else "✘  REJECTED",
     }
     verdict_label = VERDICT_LABELS.get(decision.upper(), decision)
 
@@ -1122,12 +1165,12 @@ def render_final_report(final_state: dict):
     print(thin)
     reasoning = rpt.get("decision_reasoning", final_state.get("detailed_summary", "No reasoning generated."))
     for line in reasoning.split("\n"):
-        print(f"    {line}")
+        _safe_print(f"    {line}")
 
     print("\n  7. AGENT REASONING CHAIN")
     print(thin)
     for line in final_state.get("agent_reasoning", "").split("\n"):
-        print(f"    {line}")
+        _safe_print(f"    {line}")
 
     print("\n  8. COMPLIANCE AUDIT TRAIL")
     print(thin)
@@ -1136,10 +1179,10 @@ def render_final_report(final_state: dict):
         step = entry.get("step", "")
         det  = entry.get("details", "")
         conf = f"  [conf: {entry['confidence']:.2f}]" if "confidence" in entry else ""
-        print(f"  [{ts}] [{step}]{conf}")
-        print(f"    {det}")
+        _safe_print(f"  [{ts}] [{step}]{conf}")
+        _safe_print(f"    {det}")
         if entry.get("flags"):
-            print(f"    Flags: {entry['flags']}")
+            _safe_print(f"    Flags: {entry['flags']}")
 
     print(f"\n{sep}")
     print("  PLATFORM BOUNDARY — No payment action is triggered by this report.")
