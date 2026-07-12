@@ -172,3 +172,33 @@ def update_analysis_result(batch_id: str, analysis_result: Dict[str, Any]) -> No
         "updated_at": time.time(),
     })
     logger.info("[PipelineStore] Analysis result written batch_id=%s", batch_id)
+
+
+def atomic_mark_analysis_running(batch_id: str, running_state: Dict[str, Any]) -> bool:
+    """
+    Atomically checks if analysis_result is None. If so, sets it to running_state
+    and returns True. If it's already set (by another thread/worker), returns False.
+    This guarantees the background thread is only spawned exactly once per batch.
+    """
+    client = _get_client()
+    ref    = _batch_ref(batch_id)
+
+    @firestore.transactional
+    def _txn(transaction: firestore.Transaction) -> bool:
+        snapshot = ref.get(transaction=transaction)
+        if not snapshot.exists:
+            return False
+            
+        data = snapshot.to_dict()
+        if data.get("analysis_result") is not None:
+            return False  # Already triggered by another thread
+            
+        transaction.update(ref, {
+            "analysis_result": running_state,
+            "updated_at": time.time(),
+        })
+        return True
+
+    transaction = client.transaction()
+    return _txn(transaction)
+

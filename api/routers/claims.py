@@ -4541,17 +4541,21 @@ def recompute_pipeline_batch_logic(batch: Dict[str, Any]) -> None:
             batch["analysis_result"] = running_state
             bid = batch.get("batch_id", "")
             
-            # CRITICAL FIX: Persist the running state to Firestore immediately!
-            # Otherwise, every GET /pipeline/{batch_id} polling request reads
-            # a None analysis_result and spawns a brand new identical thread.
-            pipeline_store.update_analysis_result(bid, running_state)
+            # CRITICAL FIX: Use a Firestore transaction to atomically claim the "running" state.
+            # If two workers (or a polling request) reach this exact line at the same millisecond,
+            # only ONE will get True. The other will get False and skip spawning the thread.
+            was_claimed = pipeline_store.atomic_mark_analysis_running(bid, running_state)
             
-            threading.Thread(
-                target=_run_fraud_and_policy_background,
-                args=(bid, payload),
-                daemon=True,
-            ).start()
-            print(f"[AUTO-ANALYSIS TRIGGERED] batch={bid} docs={total}")
+            if was_claimed:
+                threading.Thread(
+                    target=_run_fraud_and_policy_background,
+                    args=(bid, payload),
+                    daemon=True,
+                ).start()
+                print(f"[AUTO-ANALYSIS TRIGGERED] batch={bid} docs={total}")
+            else:
+                # Another thread already claimed it and wrote to Firestore.
+                pass
 
 def update_pipeline_doc(batch_id: str, doc_id: str, **updates) -> None:
     """
